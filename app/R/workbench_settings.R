@@ -1,17 +1,89 @@
+# Settings can be read independently of the toolbox, including during startup.
+if (!exists("tb_palettes", mode = "function")) {
+  settings_sources <- Filter(Negate(is.null), lapply(sys.frames(), function(frame) frame$ofile))
+  if (length(settings_sources)) source(file.path(dirname(tail(settings_sources, 1L)[[1L]]),
+    "style_schema.R"), local = TRUE, encoding = "UTF-8")
+  rm(settings_sources)
+}
+
 tb_settings_file <- function(root) file.path(root, "results", "toolbox", "settings.json")
+
+tb_settings_defaults <- function() list(
+  project_folder = "", project_auto = FALSE, species = "mouse",
+  language = "zh-CN", theme = "night", motion = "standard", density = "comfortable",
+  tooltip = "hover", collapse_advanced = TRUE,
+  padj = 0.05, log2fc = 1, heatmap_top = 50L, row_scale = TRUE,
+  distance = "pearson", linkage = "complete",
+  palette_preset = "default", direction = "all", fit_type = "parametric",
+  min_count = 10L, min_samples = 3L, pca_top = 500L, pca_scale = FALSE,
+  sc_norm_method = "LogNormalize", sc_dimred_method = "UMAP", sc_cluster_method = "Louvain",
+  sc_doublet_method = "none", sc_trajectory_method = "MST_Diffusion", sc_deg_method = "wilcoxon",
+  plot_theme = "classic", font_family = "sans", legend_position = "right", legend_direction = "auto",
+  dpi = 300L, export_format = "png",
+  export_folder = "", workflow_autosave = TRUE, include_reproduce = TRUE,
+  example_dataset = "synthetic",
+  rscript = "", python = "", rstudio = "", bioconductor = "https://bioconductor.org",
+  parallel_workers = 1L, package_library = "", library_r = "", retain = 0L,
+  github_token = ""
+)
+
+tb_normalize_settings <- function(saved, strict = FALSE) {
+  defaults <- tb_settings_defaults()
+  if (!is.list(saved)) saved <- list()
+  cfg <- utils::modifyList(defaults, saved)
+  if (identical(cfg$theme, "verdant")) cfg$theme <- "night"
+  choices <- list(species = c("human", "mouse"), language = c("zh-CN", "zh-TW", "en", "fr"),
+    theme = c("night", "classic", "eyecare"), motion = c("standard", "reduced"),
+    density = c("comfortable", "compact"), tooltip = c("hover", "off"),
+    distance = c("pearson", "spearman", "euclidean", "manhattan"),
+    linkage = c("complete", "average", "single", "ward.D2"),
+    palette_preset = c("default", names(tb_palettes())),
+    direction = c("all", "up", "down"), fit_type = c("parametric", "local", "mean"),
+    sc_norm_method = c("LogNormalize", "edgeR_TMM", "SCTransform"),
+    sc_dimred_method = c("UMAP", "tSNE", "PCA"),
+    sc_cluster_method = c("Louvain", "Leiden", "Walktrap"),
+    sc_doublet_method = c("none", "pANN_kNN", "scDblFinder"),
+    sc_trajectory_method = c("MST_Diffusion", "Slingshot", "Monocle3"),
+    sc_deg_method = c("wilcoxon", "pseudobulk"),
+    plot_theme = c("classic", "minimal", "bw"), font_family = c("sans", "serif", "mono"),
+    legend_position = c("right", "bottom", "left", "top", "none"),
+    legend_direction = c("auto", "horizontal", "vertical"), dpi = c(300L, 600L),
+    export_format = c("png", "pdf", "svg", "tiff"))
+  for (key in names(defaults)) {
+    value <- cfg[[key]]
+    default <- defaults[[key]]
+    valid <- length(value) == 1L && is.atomic(value) && !is.na(value) &&
+      switch(typeof(default), logical = is.logical(value), character = is.character(value),
+        double = is.numeric(value) && is.finite(value),
+        integer = is.numeric(value) && is.finite(value) && value == floor(value) &&
+          abs(value) <= .Machine$integer.max)
+    valid <- valid && (is.null(choices[[key]]) || value %in% choices[[key]]) &&
+      switch(key, padj = value > 0 && value <= 1, log2fc = value >= 0,
+        heatmap_top = value >= 1, min_count = value >= 0, min_samples = value >= 1,
+        pca_top = value >= 2, parallel_workers = value >= 1 && value <= 8,
+        retain = value >= 0 && value <= 10000,
+        github_token = !grepl("[[:cntrl:]]", value), TRUE)
+    if (strict && !valid) stop("设置值无效：", key)
+    cfg[[key]] <- if (!valid) default else if (is.integer(default)) as.integer(value) else value
+  }
+  if (identical(cfg$linkage, "ward.D2") && !identical(cfg$distance, "euclidean")) {
+    if (strict) stop("Ward.D2 须搭配欧氏距离。")
+    cfg$linkage <- defaults$linkage
+  }
+  cfg
+}
 
 tb_read_settings <- function(root) {
   path <- tb_settings_file(root)
   saved <- if (file.exists(path)) tryCatch(jsonlite::read_json(path, simplifyVector = FALSE), error = function(e) NULL)
-  cfg <- utils::modifyList(list(rscript = "", python = "", rstudio = "", bioconductor = "https://bioconductor.org", retain = 0L, package_library = "", library_r = "", project_folder = "", project_auto = FALSE, theme = "night", example_dataset = "synthetic"), saved %||% list())
-  cfg <- utils::modifyList(list(export_folder = "", workflow_autosave = TRUE), cfg)
-  if (!cfg$theme %in% c("night", "classic")) cfg$theme <- "night"
-  if (is.null(cfg$language) || !cfg$language %in% c("zh-CN", "zh-TW", "en", "fr")) cfg$language <- "zh-CN"
-  cfg
+  tb_normalize_settings(saved)
 }
 
 tb_save_settings <- function(root, settings) {
+  has_github_token <- "github_token" %in% names(settings)
+  settings <- tb_normalize_settings(settings, strict = TRUE)
   path <- tb_settings_file(root)
+  if (!has_github_token && file.exists(path)) settings$github_token <- tb_read_settings(root)$github_token
   dir.create(dirname(path), recursive = TRUE, showWarnings = FALSE)
   temp <- tempfile(tmpdir = dirname(path))
   on.exit(unlink(temp), add = TRUE)
@@ -79,11 +151,38 @@ tb_prune_runs <- function(root, limit) {
   sum(vapply(rev(old), function(path) tb_delete_run(root, path), logical(1)))
 }
 
-tb_zip_outputs <- function(directory, file) {
+tb_clean_empty_cache <- function(root) {
+  if (tb_jobs_running() || tb_package_updating()) stop("请等待分析或包管理任务完成。")
+  cache_roots <- file.path(root, "results", "toolbox", c("cache", "bulk-cache"))
+  candidates <- unlist(lapply(cache_roots, list.dirs, full.names = TRUE, recursive = FALSE), use.names = FALSE)
+  temporary <- list.dirs(tempdir(), full.names = TRUE, recursive = FALSE)
+  candidates <- c(candidates, temporary[grepl("^(bulk-export-|biometa-debug-)", basename(temporary))])
+  if (!length(candidates)) return(0L)
+  parents <- normalizePath(c(cache_roots[dir.exists(cache_roots)], tempdir()), winslash = "/")
+  candidates <- normalizePath(candidates, winslash = "/", mustWork = FALSE)
+  active <- normalizePath(unname(shiny::resourcePaths()), winslash = "/", mustWork = FALSE)
+  candidates <- candidates[dirname(candidates) %in% parents & !candidates %in% active]
+  candidates <- Filter(function(path) dir.exists(path) && !length(list.files(path, all.files = TRUE, no.. = TRUE)), candidates)
+  if (!length(candidates)) return(0L)
+  # A nonrecursive removal also protects files created after the emptiness check.
+  if (.Platform$OS.type == "windows") {
+    env <- Sys.getenv()
+    env[["BIOMETA_EMPTY_CACHE_PATHS"]] <- jsonlite::toJSON(candidates)
+    processx::run("powershell.exe", c("-NoProfile", "-Command", paste(
+      "foreach ($path in (ConvertFrom-Json -InputObject $env:BIOMETA_EMPTY_CACHE_PATHS)) {",
+      "try { [IO.Directory]::Delete($path, $false) } catch [IO.IOException] {} }")),
+      timeout = 15000, env = env, windows_hide_window = TRUE)
+  } else {
+    for (path in candidates) processx::run("rmdir", path, error_on_status = FALSE)
+  }
+  sum(!dir.exists(candidates))
+}
+
+tb_zip_outputs <- function(directory, file, include_reproduce = TRUE) {
   root <- file.path(directory, "outputs")
   files <- list.files(root, all.files = TRUE, recursive = TRUE)
   if (!length(files)) stop("此任务暂无可导出的输出。")
-  if (tb_read_status(directory)$status == "completed") return(tb_zip_results(directory, file))
+  if (tb_read_status(directory)$status == "completed") return(tb_zip_results(directory, file, include_reproduce = include_reproduce))
   stage <- tempfile()
   dir.create(stage)
   on.exit(unlink(stage, recursive = TRUE), add = TRUE)

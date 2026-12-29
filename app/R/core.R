@@ -7,7 +7,7 @@ require_packages <- function(packages) {
 }
 
 read_table <- function(path) {
-  separator <- if (tolower(tools::file_ext(path)) %in% c("tsv", "txt")) "\t" else ","
+  separator <- if (tolower(tools::file_ext(sub("(?i)[.]gz$", "", path, perl = TRUE))) %in% c("tsv", "txt")) "\t" else ","
   utils::read.table(path, header = TRUE, sep = separator, check.names = FALSE,
                     stringsAsFactors = FALSE, colClasses = "character", quote = "\"",
                     comment.char = "", fileEncoding = "UTF-8-BOM")

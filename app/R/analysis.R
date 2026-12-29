@@ -2,10 +2,13 @@
 import_dataset <- function(cfg, samples) {
   if (cfg$input$mode == "counts") {
     input <- read_table(cfg$input$counts)
-    if (!all(c(cfg$input$gene_id_col, samples$source_sample_id) %in% names(input))) {
+    id_column <- cfg$input$gene_id_col
+    if (identical(id_column, "gene_id") && !id_column %in% names(input) && "gene_symbol" %in% names(input))
+      id_column <- "gene_symbol"
+    if (!all(c(id_column, samples$source_sample_id) %in% names(input))) {
       stop("Count表缺少基因ID或样本列。")
     }
-    ids <- input[[cfg$input$gene_id_col]]
+    ids <- input[[id_column]]
     counts <- as.matrix(input[, samples$source_sample_id, drop = FALSE])
     colnames(counts) <- samples$sample_id
     storage.mode(counts) <- "numeric"

@@ -8,10 +8,16 @@ __pycache__/
 *.pyc
 app/tests/_pathway-review/
 *.log
+Rplots.pdf
+dist/
+biometa-*.zip
+biometa-*.sha256
 app/tests/_output/
 app/tests/_browser/
 app/tests/_integration/
 app/tests/_enhancements/
+native/biometa-core/target/
+native/biometa-core/.cargo-home/
 
 /app/examples/local-ppi/
 *.lnk

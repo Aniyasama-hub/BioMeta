@@ -3,9 +3,9 @@
 tb_portable_definitions <- function(root) {
   modules <- c("style_schema.R", "toolbox.R", "interface_languages.R", "gene_mapping.R", "pathway_options.R", "annotated_heatmap.R", "core.R", "analysis.R", "prepare.R",
     "pathways.R", "ppi_prepare.R", "toolbox_analysis.R", "toolbox_render.R", "group_comparisons.R",
-    "network_import.R", "public_pathways.R", "immune.R", "general_plots.R", "general_plot_render.R", "figure_layout.R", "plots.R")
+    "network_import.R", "network_analysis.R", "public_pathways.R", "immune.R", "general_plots.R", "general_plot_render.R", "figure_layout.R", "multivariate.R", "plots.R")
   definitions <- list()
-  for (module in modules) for (expr in parse(file.path(root, "R", module), encoding = "UTF-8")) {
+  for (module in modules) for (expr in parse(file.path(root, "R", module), encoding = "UTF-8", keep.source = FALSE)) {
     if (is.call(expr) && identical(expr[[1L]], as.name("<-")) && is.symbol(expr[[2L]]))
       definitions[[as.character(expr[[2L]])]] <- expr
   }
@@ -15,12 +15,15 @@ tb_portable_definitions <- function(root) {
 tb_portable_specialize <- function(expr, spec, name) {
   type <- switch(spec$tool, matrix_pca = "pca", matrix_heatmap = "heatmap", custom_heatmap =
     if (nzchar(spec$inputs$matrix)) "heatmap" else "legacy_heatmap", manual_heatmap = "heatmap",
-    go = "enrichment", kegg = "enrichment", gsva = "heatmap", immune = "heatmap", spec$tool)
+    go = "enrichment", kegg = "enrichment", gsva = "heatmap", immune = "heatmap",
+    pls = "pls", oplsda = "oplsda", spec$tool)
   if (name == "prepare_bundle" && spec$tool == "gsva") type <- "gsva"
   static <- new.env(parent = baseenv())
   static$spec <- spec; static$type <- type; static$bundle <- list(type = type)
   static$tb_pathway_tools <- tb_pathway_tools; static$tb_general_tools <- tb_general_tools
-  pure <- c("spec", "type", "bundle", "tb_pathway_tools", "tb_general_tools", "$", "==", "!=", "%in%", "!", "&&", "||", "c", "(", "nzchar", "isTRUE", "is.null")
+  static$tb_sc_tools <- tb_sc_tools
+  pure <- c("spec", "type", "bundle", "tb_pathway_tools", "tb_general_tools", "tb_sc_tools",
+    "$", "==", "!=", "%in%", "!", "&&", "||", "c", "(", "nzchar", "isTRUE", "is.null", "identical")
   symbols <- function(x) {
     if (is.symbol(x)) return(as.character(x))
     if (!is.call(x)) return(character())
@@ -107,7 +110,7 @@ tb_portable_write <- function(spec, path, root, portable = TRUE) {
     if (!is.character(source) || !nzchar(source)) next
     if (!file.exists(source)) stop("导出独立脚本时输入缺失：", key)
     if (portable) {
-      relative <- paste0("data/", key, ".", tools::file_ext(source))
+      relative <- paste0("data/", key, ".", tb_file_extension(source))
       destination <- file.path(dirname(path), relative)
       dir.create(dirname(destination), recursive = TRUE, showWarnings = FALSE)
       if (!identical(normalizePath(source, winslash = "/"), normalizePath(destination, winslash = "/", mustWork = FALSE)) &&
@@ -125,9 +128,10 @@ tb_portable_write <- function(spec, path, root, portable = TRUE) {
     }
   }
   definitions <- tb_portable_definitions(root)
+  config_builder <- definitions$tb_config
   marker <- paste(deparse(definitions$tb_immune_markers, width.cutoff = 95L), collapse = "\n")
   marker <- sub("match_symbols <- FALSE", "match_symbols <- isTRUE(spec$params$portable_marker_symbols)", marker, fixed = TRUE)
-  definitions$tb_immune_markers <- parse(text = marker)[[1L]]
+  definitions$tb_immune_markers <- parse(text = marker, keep.source = FALSE)[[1L]]
   replace <- function(name, fun) definitions[[name]] <<- call("<-", as.name(name), fun)
   replace("tb_engine", quote(function(root) globalenv()))
   replace("tb_normalize_spec", quote(function(spec, root) spec))
@@ -164,7 +168,7 @@ tb_portable_write <- function(spec, path, root, portable = TRUE) {
   # Resolve every frontend value with the same config builder as the original run.
   # It only writes sample mapping when with_samples=TRUE, so FALSE is safe here.
   builder <- new.env(parent = globalenv())
-  eval(tb_portable_definitions(root)$tb_config, builder)
+  eval(config_builder, builder)
   engine <- new.env(parent = globalenv())
   engine$load_config <- function(path) config
   config <- builder$tb_config(original, root, dirname(path), engine, with_samples = FALSE)
@@ -194,7 +198,7 @@ tb_portable_write <- function(spec, path, root, portable = TRUE) {
   # expressions, with the source adapter and rendering file reads removed.
   legacy <- NULL
   if (spec$tool == "custom_heatmap" && !nzchar(spec$inputs$matrix)) {
-    legacy <- parse(file.path(dirname(root), "legacy", "04.4_custom_gene_count_heatmap.R"), encoding = "UTF-8")
+    legacy <- parse(file.path(dirname(root), "legacy", "04.4_custom_gene_count_heatmap.R"), encoding = "UTF-8", keep.source = FALSE)
     substitute_read <- function(x) {
       if (!is.call(x)) return(x)
       if (identical(x[[1L]], as.name("parse"))) return(as.name("legacy_code"))
@@ -210,7 +214,7 @@ tb_portable_write <- function(spec, path, root, portable = TRUE) {
     legacy_prepare <- definitions$tb_legacy_heatmap
     text <- paste(deparse(legacy_prepare, width.cutoff = 95L), collapse = "\n")
     text <- sub("sha256 = digest::digest(file = source, algo = \"sha256\")", 'sha256 = "embedded-in-script"', text, fixed = TRUE)
-    definitions$tb_legacy_heatmap <- parse(text = text)[[1L]]
+    definitions$tb_legacy_heatmap <- parse(text = text, keep.source = FALSE)[[1L]]
   }
   definitions <- lapply(names(definitions), function(name) tb_portable_specialize(definitions[[name]], spec, name)) |>
     stats::setNames(names(definitions))
@@ -235,39 +239,84 @@ tb_portable_write <- function(spec, path, root, portable = TRUE) {
     found
   }
   used <- unique(unlist(lapply(selected, fields), use.names = FALSE))
+  if (spec$tool == "sc_umap") used <- union(used, paste0("sc_level", 2:3, "_cluster"))
   supplied <- names(Filter(function(x) is.character(x) && length(x) == 1L && nzchar(x), spec$inputs))
-  spec$inputs <- spec$inputs[intersect(names(spec$inputs), union(used, supplied))]
+  optional_inputs <- setdiff(intersect(names(spec$inputs), used), supplied)
+  spec$inputs <- spec$inputs[supplied]
   spec$params <- spec$params[intersect(names(spec$params), used)]
+  for (key in c("group_subset", "model_groups", "immune_terms")) {
+    if (!length(spec$params[[key]])) spec$params[[key]] <- NULL
+  }
   spec$style <- spec$style[intersect(names(spec$style), used)]
   for (section in c("input", "analysis", "selection", "pathways", "style"))
     config[[section]] <- config[[section]][intersect(names(config[[section]]), used)]
   helpers <- unlist(lapply(selected, function(x) c(deparse(x, width.cutoff = 95L), "")), use.names = FALSE)
   packages <- unique(unlist(regmatches(helpers, gregexpr("[A-Za-z][A-Za-z0-9.]*::", helpers))))
-  # The workstation's RNA-seq entry accepts Count, not Salmon quantification;
-  # tximport remains a guarded optional branch inside the shared import helper.
-  packages <- setdiff(sub("::$", "", packages), c("base", "utils", "stats", "tools", "grDevices", "graphics", "grid", "tximport"))
-  dump <- function(value) capture.output(dput(value))
-  literal <- function(name, value) c(paste0(name, " <- ", dump(value)[1L]), dump(value)[-1L], "")
-  lines <- c("#!/usr/bin/env Rscript", "# 独立分析脚本：不需要 biometa、Shiny 或后台服务。",
-    if (portable) "# 将本文件与 data 文件夹一起分享；缺少的软件包请先安装。" else
-      "# 输入地址指向本机任务快照；跨电脑分享请下载结果包中的脚本与 data 文件夹。",
-    "# 1. 工作目录与 R 环境", paste0("# 导出时使用 R ", getRversion(), "；可在 RStudio 中选择对应 R 版本。"),
-    if (portable) c("# 修改为本脚本所在目录，再运行全部代码。", "setwd(\".\")") else
-      paste0("setwd(", encodeString(if (length(present)) dirname(present[[1L]]) else getwd(), quote = '"'), ")"),
-    "", "# 2. 加载软件包", paste0("library(", sort(packages), ")"), "",
-    "# 3. 输入文件（修改这些地址即可用于自己的数据）", literal("input_files", spec$inputs),
-    "# 4. 分析参数（阈值、比较方向、聚类与注释设置）", literal("parameters", spec$params),
-    literal("analysis_config", config),
-    "# 5. 图像导出设置：尺寸单位英寸，分辨率单位 dpi", literal("plot_settings", spec$style),
-    'output_directory <- "analysis_results"', "",
-    "# 6. 当前分析需要的函数；实现已包含在本脚本内。", if (!is.null(legacy)) literal("legacy_code", legacy), helpers,
-    "# 7. 导入、分析、绘图并导出结果", 'dir.create(file.path(output_directory, "inputs"), recursive = TRUE, showWarnings = FALSE)',
-    'output_directory <- normalizePath(output_directory, winslash = "/", mustWork = TRUE)',
-    'input_files <- lapply(input_files, function(path) if (nzchar(path)) normalizePath(path, winslash = "/", mustWork = TRUE) else "")',
-    paste0('analysis_request <- list(tool = "', spec$tool, '", inputs = input_files, params = parameters, style = plot_settings',
-      if (!is.null(spec$upstream_deg)) paste0(", upstream_deg = ", encodeString(spec$upstream_deg, quote = '"')), ")"),
-    "tb_run_request(analysis_request, getwd(), output_directory)",
-    "# 8. 记录环境并结束", 'writeLines(capture.output(sessionInfo()), file.path(output_directory, "sessionInfo.txt"))',
+  packages <- sub("::$", "", packages)
+  optional_packages <- intersect(packages, c("Rtsne", "Seurat", "harmony", "scDblFinder",
+    "slingshot", "monocle3", "SingleCellExperiment"))
+  # The selected single-cell methods check their dependencies when they run.
+  packages <- setdiff(packages, c("base", "utils", "stats", "tools",
+    "grDevices", "graphics", "grid", "tximport", optional_packages))
+  format_value <- function(value, depth = 0L) {
+    indent <- strrep("  ", depth)
+    keys <- names(value)
+    attribute_names <- names(attributes(value))
+    if (typeof(value) != "list" || !length(value) || any(attribute_names != "names") ||
+        anyNA(keys) || any(!nzchar(keys))) {
+      lines <- capture.output(dput(value))
+      if (length(lines) > 1L) lines[-1L] <- paste0(indent, lines[-1L])
+      return(lines)
+    }
+    entries <- lapply(seq_along(value), function(i) {
+      lines <- format_value(value[[i]], depth + 1L)
+      key <- if (is.null(keys)) "" else paste0(deparse(as.name(keys[i]), backtick = TRUE), " = ")
+      lines[1L] <- paste0(indent, "  ", key, lines[1L])
+      if (i < length(value)) lines[length(lines)] <- paste0(lines[length(lines)], ",")
+      lines
+    })
+    c("list(", unlist(entries, use.names = FALSE), paste0(indent, ")"))
+  }
+  literal <- function(name, value) {
+    lines <- format_value(value)
+    lines[1L] <- paste0(name, " <- ", lines[1L])
+    c(lines, "")
+  }
+  section <- function(number, label) {
+    sprintf("# ==================== %d. %s ====================", number, label)
+  }
+  request <- list(tool = spec$tool, inputs = quote(input_files), params = quote(parameters), style = quote(plot_settings))
+  request$upstream_deg <- spec$upstream_deg
+  lines <- c("#!/usr/bin/env Rscript", "# BioWorkbench 独立分析脚本", "",
+    section(1, "运行环境与工作目录"), paste0("# 导出环境使用 R ", getRversion(), "。"),
+    if (portable) "# 在脚本所在目录运行，并保留 data 文件夹。" else c(
+      "# 使用本机任务快照。",
+      paste0("setwd(", encodeString(if (length(present)) dirname(present[[1L]]) else getwd(), quote = '"'), ")")
+    ), "",
+    section(2, "加载软件包"), "# 首次运行前安装下列 R 包。", paste0("library(", sort(packages), ")"),
+    if (length(optional_packages)) paste0("# 所选分析方法会按需检查 ", paste(sort(optional_packages), collapse = "、"), "。"), "",
+    section(3, "输入文件"), "# 替换下列路径可运行新数据。", literal("input_files", spec$inputs),
+    section(4, "分析参数"), literal("parameters", spec$params),
+    "# 保存导出时解析的模型与参考库设置。", literal("analysis_config", config),
+    section(5, "图像与结果导出设置"), "# 图像宽高单位为英寸，分辨率单位为 dpi。",
+    literal("plot_settings", spec$style), 'output_directory <- "analysis_results"', "",
+    section(6, "分析函数"), if (!is.null(legacy)) literal("legacy_code", legacy), helpers,
+    section(7, "运行分析与保存结果"),
+    "# 创建结果目录及样本映射子目录。",
+    'dir.create(file.path(output_directory, "inputs"), recursive = TRUE, showWarnings = FALSE)',
+    'output_directory <- normalizePath(output_directory, winslash = "/", mustWork = TRUE)', "",
+    "# 解析输入文件的绝对路径。",
+    'input_files <- lapply(input_files, function(path) {',
+    '  if (nzchar(path)) normalizePath(path, winslash = "/", mustWork = TRUE) else ""',
+    '})',
+    if (length(optional_inputs)) c("",
+      "# 补齐未提供的可选输入。", head(literal("optional_inputs", optional_inputs), -1L),
+      'input_files[setdiff(optional_inputs, names(input_files))] <- ""'
+    ), "", "# 汇总输入、分析参数和绘图设置。", literal("analysis_request", request),
+    "tb_run_request(analysis_request, getwd(), output_directory)  # 导入、分析并导出结果。", "",
+    section(8, "记录 R 会话信息"),
+    "# 保存 R 版本、平台和已加载的包版本。",
+    'writeLines(capture.output(sessionInfo()), file.path(output_directory, "sessionInfo.txt"))',
     'message("分析结束，结果保存至：", normalizePath(output_directory))')
   writeLines(lines, path, useBytes = TRUE)
   invisible(path)

@@ -4,7 +4,39 @@ document.addEventListener('DOMContentLoaded', () => {
     if (label) label.textContent = path;
   });
   Shiny.addCustomMessageHandler('runtime-focus', (id) => document.getElementById(id)?.focus());
+  Shiny.addCustomMessageHandler('issue-report-finished', ({ completed }) => {
+    const submit = document.getElementById('issue_report_submit');
+    if (!submit) return;
+    submit.disabled = completed;
+    submit.removeAttribute('aria-busy');
+    submit.textContent = '提交报错';
+  });
   document.addEventListener('click', (event) => {
+    const submit = event.target.closest('#issue_report_submit');
+    if (submit && !submit.disabled) {
+      queueMicrotask(() => {
+        submit.disabled = true;
+        submit.setAttribute('aria-busy', 'true');
+        submit.textContent = '正在准备报错…';
+      });
+    }
+    if (event.target.closest('[data-copy-issue]')) {
+      const markdown = document.getElementById('issue_markdown');
+      const status = document.getElementById('issue_copy_status');
+      const showMarkdown = () => {
+        markdown.hidden = false;
+        markdown.focus();
+        markdown.select();
+        status.textContent = '请复制已选中的 Markdown 内容。';
+      };
+      if (navigator.clipboard?.writeText) {
+        navigator.clipboard.writeText(markdown.value).then(() => {
+          status.textContent = '已复制 Issue Markdown 内容。';
+        }, showMarkdown);
+      } else {
+        showMarkdown();
+      }
+    }
     const manual = event.target.closest('[data-runtime-manual]');
     if (manual) document.getElementById(manual.dataset.runtimeManual)?.focus();
     const jump = event.target.closest('[data-bulk-jump]');

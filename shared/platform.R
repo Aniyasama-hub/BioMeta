@@ -6,18 +6,24 @@ platform_switcher <- function(root, current) {
   active <- Filter(function(p) identical(p$id, current), projects)[[1L]]
   tags$details(class = "platform-switcher",
     tags$summary(class = "brand", div(class = "brand-symbol", "B"),
-      div(strong(platform_label(active)), tags$small(active$name))),
+      div(strong(platform_label(active)), if (current != "workstation") tags$small(active$name))),
     tags$nav(class = "platform-projects", `aria-label` = "切换子项目",
       lapply(projects, function(p) tags$a(href = p$route, `data-project-option` = p$id,
-        `aria-current` = if (p$id == current) "page", strong(platform_label(p)), tags$small(p$name)))))
+        `aria-current` = if (p$id == current) "page", strong(platform_label(p)),
+        if (p$id != "workstation") tags$small(p$name)))))
+}
+platform_asset_href <- function(href, disk_path) {
+  mtime <- file.info(disk_path)$mtime
+  if (is.na(mtime)) return(href)
+  paste0(href, "?v=", sprintf("%.0f", trunc(as.numeric(mtime))))
 }
 platform_assets <- function(root) {
   tools <- tb_tool_catalog()
   boot <- list(projects = platform_config(root)$projects,
     features = jsonlite::read_json(file.path(root, "shared", "feature-map.json")), tools = as.list(c("home", "bulk", tools$id)),
     feature_labels = as.list(c(home = "工作站首页", bulk = "Bulk 自动流程", stats::setNames(tools$title, tools$id))))
-  tagList(tags$link(rel = "stylesheet", href = "/platform-assets/platform.css"),
-    tags$link(rel = "stylesheet", href = "/biomethod-assets/biomethod.css"),
+  tagList(tags$link(rel = "stylesheet", href = platform_asset_href("/platform-assets/platform.css", file.path(root, "shared", "www", "platform.css"))),
+    tags$link(rel = "stylesheet", href = platform_asset_href("/biomethod-assets/biomethod.css", file.path(root, "apps", "biomethod", "www", "biomethod.css"))),
     tags$link(rel = "stylesheet", href = "/biomethod-assets/vendor/katex/katex.min.css"),
     tags$link(rel = "stylesheet", href = "/biomethod-assets/vendor/highlight/github-dark.min.css"),
     tags$script(id = "platform-config", type = "application/json", HTML(jsonlite::toJSON(boot, auto_unbox = TRUE))),
@@ -25,8 +31,8 @@ platform_assets <- function(root) {
     tags$script(src = "/biomethod-assets/vendor/katex/auto-render.min.js", defer = "defer"),
     tags$script(src = "/biomethod-assets/vendor/highlight/highlight.min.js", defer = "defer"),
     tags$script(src = "/biomethod-assets/vendor/highlight/r.min.js", defer = "defer"),
-    tags$script(src = "/biomethod-assets/biomethod.js", defer = "defer"),
-    tags$script(src = "/platform-assets/platform.js", defer = "defer"))
+    tags$script(src = platform_asset_href("/biomethod-assets/biomethod.js", file.path(root, "apps", "biomethod", "www", "biomethod.js")), defer = "defer"),
+    tags$script(src = platform_asset_href("/platform-assets/platform.js", file.path(root, "shared", "www", "platform.js")), defer = "defer"))
 }
 biomethod_shell <- function(root, active = FALSE) {
   div(id = "biomethod-root", class = "platform-view bm-app", hidden = if (!active) "hidden",

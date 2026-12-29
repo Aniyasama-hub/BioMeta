@@ -1,5 +1,12 @@
-tb_bulk_steps <- c(pca = "PCA", deg = "差异表达", volcano = "火山图", heatmap = "热图",
-  go = "GO", kegg = "KEGG", gsea = "GSEA", gsva = "GSVA", network = "PPI", figure_layout = "组图")
+tb_sc_steps <- c("sc_qc", "sc_filter", "sc_umap", "deg", "volcano", "custom_heatmap",
+  "go", "kegg", "gsea", "gsva", "wgcna", "network", "sc_cellcomm", "immune")
+tb_bulk_steps <- c(pca = "样本质控与 PCA", deg = "归一化、批次建模与差异表达", volcano = "火山图",
+  go = "GO", kegg = "KEGG", gsea = "GSEA", gsva = "GSVA", heatmap = "热图", network = "PPI", figure_layout = "组图")
+
+tb_bulk_default_nodes <- function(flow) {
+  if (isTRUE(flow$single_group)) tb_flow_nodes_from_tools(c("pca", "figure_layout"))
+  else tb_flow_nodes()
+}
 
 tb_bulk_source <- function(ids, custom = FALSE) {
   if (custom) return("custom")
@@ -11,7 +18,18 @@ tb_bulk_source <- function(ids, custom = FALSE) {
 tb_bulk_spec <- function(flow, tool, defaults, style = list()) {
   p <- utils::modifyList(defaults$params, flow$params)
   key <- tb_flow_nodes(flow)[[flow$step]]$id
-  if (tool == "pca" && p$group_mode != "pair") p$group_mode <- "joint"
+  if (identical(flow$kind, "sc_workflow")) {
+    base_style <- tb_flow_style(defaults$style, flow)
+    if (tool == "sc_umap") base_style$formats <- c("png", "svg", "tiff", "pdf")
+    request <- list(tool = tool, inputs = utils::modifyList(defaults$inputs, flow$inputs), params = p,
+      style = utils::modifyList(utils::modifyList(base_style, flow$stage_styles[[key]] %||% list()), style),
+      project_name = flow$project_name)
+    return(tb_sc_stage_spec(flow, request, key))
+  }
+  if (tool == "pca") {
+    p$bulk_qc_pca <- TRUE
+    if (p$group_mode != "pair") p$group_mode <- "joint"
+  }
   if (tool == "network" && is.null(flow$stage_params[[key]]$network_mode))
     p$network_mode <- if (nzchar(flow$inputs$counts %||% "")) "deg" else if (nzchar(flow$inputs$deg %||% "")) "results" else "files"
   if (tool %in% c(tb_processed_tools, "volcano") && !nzchar(flow$inputs$counts %||% "")) p$downstream_input <- TRUE
@@ -33,15 +51,77 @@ tb_bulk_spec <- function(flow, tool, defaults, style = list()) {
   deg_keys <- vapply(nodes[previous], function(x) if (x$tool == "deg") x$id else "", character(1))
   source <- NULL
   for (id in deg_keys[nzchar(deg_keys)]) if (!is.null(flow$approved[[id]])) { source <- flow$approved[[id]]; break }
-  if (!is.null(source) && tool %in% c("volcano", "heatmap", tb_pathway_tools, "network")) {
+  if (!is.null(source) && tool %in% c("volcano", "heatmap", tb_pathway_tools, "network") &&
+      !(tool == "heatmap" && identical(p$heatmap_input_mode, "prefiltered"))) {
     if (p$group_mode == "pair") request <- tb_link_deg_outputs(request, file.path(source, "outputs"))
     else request$upstream_deg <- source
   }
   request
 }
 
+tb_sc_stage_spec <- function(flow, request, key) {
+  tool <- request$tool
+  p <- request$params
+  inputs <- request$inputs
+  if (!tool %in% c(tb_sc_tools, "deg", "custom_heatmap", "matrix_heatmap", "sc_cellcomm", "wgcna", "immune"))
+    inputs$matrix <- ""
+  previous <- rev(tb_flow_nodes(flow)[seq_len(flow$step - 1L)])
+  upstream <- function(tools, names) {
+    for (node in previous) {
+      directory <- flow$approved[[node$id]]
+      if (!node$tool %in% tools || is.null(directory)) next
+      paths <- file.path(directory, "outputs", names)
+      if (all(file.exists(paths))) return(paths)
+    }
+    NULL
+  }
+  cells <- upstream(tb_sc_tools, c("sc_counts.csv", "sc_cells.csv"))
+  expression <- upstream(tb_sc_tools, c("sc_expression.csv", "sc_cells.csv"))
+  deg <- upstream("deg", c("deg_all.csv", "vst.csv", "sample_mapping.csv"))
+  if (tool %in% c(tb_sc_tools, "deg", "custom_heatmap", "matrix_heatmap", "sc_cellcomm", "wgcna", "immune")) {
+    use_expression <- tool %in% c("custom_heatmap", "matrix_heatmap", "wgcna", "immune")
+    paths <- if (use_expression) expression %||% cells else cells
+    if (length(paths)) {
+      inputs$matrix <- paths[1L]
+      inputs$groups <- paths[2L]
+    }
+  }
+  if (tool == "deg") {
+    inputs$counts <- inputs$matrix
+    inputs$matrix <- ""
+    p$sc_workflow_deg <- TRUE
+    p$min_count <- flow$params$min_count %||% 1L
+  }
+  if (tool %in% c("wgcna", "gsva") && length(deg)) {
+    inputs$matrix <- deg[2L]
+    inputs$groups <- deg[3L]
+  }
+  if (tool %in% c("volcano", "custom_heatmap", "go", "kegg", "gsea", "network") && length(deg))
+    inputs$deg <- deg[1L]
+  if (tool %in% c(tb_pathway_tools, "custom_heatmap", "volcano")) p$downstream_input <- TRUE
+  if (tool %in% tb_pathway_tools) {
+    terms <- flow$terms[[tool]] %||% ""
+    p$pathway_terms <- if (tool != "gsea") terms else ""
+    p$pathway_id <- if (tool == "gsea") terms else ""
+    p$pathway_source <- if (isTRUE(flow$synthetic) || (nzchar(inputs$gmt) && isTRUE(flow$custom))) "custom"
+      else if (tool %in% c("go", "kegg")) tool else tb_bulk_source(tb_parse_terms(terms))
+  }
+  if (tool == "kegg") p$kegg_maps <- "displayed"
+  if (tool == "network") {
+    p$network_mode <- "results"
+    p$ppi_require_edges <- TRUE
+    p$ppi_reference <- TRUE
+  }
+  if (tool == "custom_heatmap") p$heatmap_input_mode <- "targets"
+  if (tool == "sc_cellcomm") p$cellcomm_expression_type <- "counts"
+  if (tool %in% c("custom_heatmap", "matrix_heatmap")) p$matrix_use_groups <- TRUE
+  request$params <- utils::modifyList(p, flow$stage_params[[key]] %||% list())
+  request$inputs <- utils::modifyList(inputs, flow$stage_inputs[[key]] %||% list())
+  request
+}
+
 # Complete task directories, including inputs/logs/reproduction records, grouped by step.
-tb_bulk_archive <- function(flow, jobs, figures, file) {
+tb_bulk_archive <- function(flow, jobs, figures, file, include_reproduce = TRUE) {
   stage <- tempfile("bulk-export-")
   dir.create(stage)
   on.exit(unlink(stage, recursive = TRUE), add = TRUE)
@@ -53,6 +133,7 @@ tb_bulk_archive <- function(flow, jobs, figures, file) {
     target <- file.path(stage, sprintf("%02d_%s", i, id))
     dir.create(target)
     files <- list.files(run$directory, full.names = TRUE, all.files = TRUE, no.. = TRUE)
+    if (!isTRUE(include_reproduce)) files <- files[!basename(files) %in% c("reproduce.R", "data")]
     if (length(files) && !all(file.copy(files, target, recursive = TRUE)))
       stop("全流程打包失败。")
   }
@@ -76,6 +157,7 @@ tb_bulk_archive <- function(flow, jobs, figures, file) {
 # Presets are stored with settings, separately from disposable flow images.
 tb_flow_nodes <- function(flow = NULL) {
   if (!is.null(flow$nodes)) return(flow$nodes)
+  if (identical(flow$kind, "sc_workflow")) return(tb_flow_nodes_from_tools(tb_sc_steps))
   lapply(names(tb_bulk_steps), function(id) list(id = id, tool = id))
 }
 tb_flow_nodes_from_tools <- function(tools) {
@@ -128,11 +210,11 @@ tb_flow_save <- function(root, flow, jobs, gallery) {
     for (key in names(inputs)) {
       source <- inputs[[key]]
       if (is.character(source) && length(source) == 1L && nzchar(source) && !file.exists(source)) {
-        existing <- file.path(assets, paste0(prefix, "-", key, ".", tools::file_ext(source)))
+        existing <- file.path(assets, paste0(prefix, "-", key, ".", tb_file_extension(source)))
         if (file.exists(existing)) inputs[[key]] <- normalizePath(existing, winslash = "/")
       }
       if (is.character(source) && length(source) == 1L && nzchar(source) && file.exists(source)) {
-        target <- file.path(assets, paste0(prefix, "-", key, ".", tools::file_ext(source)))
+        target <- file.path(assets, paste0(prefix, "-", key, ".", tb_file_extension(source)))
         if (!identical(normalizePath(source, winslash = "/"), normalizePath(target, winslash = "/", mustWork = FALSE)) &&
             !file.copy(source, target, overwrite = TRUE)) stop("无法保存流程输入：", key)
         inputs[[key]] <- normalizePath(target, winslash = "/")
@@ -166,7 +248,23 @@ tb_flow_load <- function(root) {
   path <- tb_flow_checkpoint(root)
   if (!file.exists(path) && file.exists(paste0(path, ".previous"))) path <- paste0(path, ".previous")
   if (!file.exists(path)) return(NULL)
-  readRDS(path)
+  saved <- readRDS(path)
+  # An older single-cell checkpoint may include a retired step. Replace its
+  # node in place and restart that step when it was the current destination.
+  if (identical(saved$flow$kind, "sc_workflow")) {
+    nodes <- tb_flow_nodes(saved$flow)
+    retired <- which(!vapply(nodes, function(node) node$tool %in% tb_tool_catalog()$id, logical(1)))
+    for (i in retired) {
+      key <- nodes[[i]]$id
+      nodes[[i]] <- list(id = "matrix_heatmap", tool = "matrix_heatmap")
+      saved$jobs[[key]] <- NULL
+      saved$gallery <- Filter(function(item) !identical(item$step, key), saved$gallery)
+      for (field in c("approved", "skipped", "stage_params", "stage_inputs", "stage_styles"))
+        saved$flow[[field]][[key]] <- NULL
+    }
+    saved$flow$nodes <- nodes
+  }
+  saved
 }
 
 tb_restored_job <- function(record) {
@@ -179,7 +277,8 @@ tb_restored_job <- function(record) {
 }
 
 tb_save_result_copy <- function(root, directory) {
-  destination <- tb_read_settings(root)$export_folder
+  settings <- tb_read_settings(root)
+  destination <- settings$export_folder
   if (!nzchar(destination %||% "")) return(invisible(NULL))
   destination <- normalizePath(destination, winslash = "/", mustWork = TRUE)
   target <- file.path(destination, paste0("biometa-", basename(directory)))
@@ -187,6 +286,7 @@ tb_save_result_copy <- function(root, directory) {
   dir.create(target, showWarnings = FALSE)
   files <- list.files(directory, full.names = TRUE, all.files = TRUE, no.. = TRUE)
   files <- files[basename(files) != "working"]
+  if (identical(settings$include_reproduce, FALSE)) files <- files[!basename(files) %in% c("reproduce.R", "data")]
   if (!all(file.copy(files, target, recursive = TRUE, overwrite = TRUE))) stop("结果保存地址写入失败：", target)
   invisible(target)
 }

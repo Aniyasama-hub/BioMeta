@@ -103,7 +103,7 @@ tb_immune_bundle <- function(spec, engine, output, root) {
   if (!any(keep)) stop("没有满足覆盖要求的标志基因集，请检查物种、基因 ID 和最小匹配数。")
   # 关闭跨样本范围归一化，保留每个样本的 ssGSEA 原始分数。
   param <- GSVA::ssgseaParam(expression, matched[keep], minSize = minimum, normalize = FALSE)
-  scores <- GSVA::gsva(param, verbose = FALSE, BPPARAM = BiocParallel::SerialParam())
+  scores <- GSVA::gsva(param, verbose = FALSE, BPPARAM = engine$.pathway_parallel(spec$params$parallel_workers))
   utils::write.csv(data.frame(signature = rownames(scores), scores, check.names = FALSE),
     file.path(output, "immune_scores.csv"), row.names = FALSE)
   matched_table <- stack(matched[keep])

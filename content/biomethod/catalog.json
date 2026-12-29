@@ -59,17 +59,20 @@
       ],
       "scripts": [],
       "references": [
-        "deseq2-2014"
+        "deseq2-2014",
+        "singhania-2018",
+        "cai-2020"
       ],
       "file": "bulk-rnaseq.md",
-      "updated": "2026-11-09",
+      "updated": "2026-12-26",
       "language": "zh-CN",
       "translations": {},
       "summary": "从 Count 与分组开始，逐步完成样本检查、差异比较、功能解释和结果整理。",
       "related": [
         "normalization",
         "pca",
-        "deg"
+        "deg",
+        "tb-cohort-case"
       ],
       "article_type": "concept",
       "technical_articles": [
@@ -107,7 +110,8 @@
       "related": [
         "bulk-rnaseq",
         "normalization",
-        "deg"
+        "deg",
+        "pls-oplsda"
       ],
       "article_type": "concept",
       "technical_articles": [
@@ -686,7 +690,9 @@
         "性状关联",
         "枢纽基因"
       ],
-      "features": [],
+      "features": [
+        "wgcna"
+      ],
       "scripts": [],
       "references": [
         "wgcna-2008",
@@ -706,6 +712,356 @@
         "pca",
         "normalization",
         "go-kegg"
+      ],
+      "article_type": "concept",
+      "technical_articles": []
+    },
+    {
+      "id": "heatmap-clustering",
+      "title": "热图聚类：标准化、距离度量与层次连接",
+      "title_en": "Heatmap clustering, distance metrics, and linkage",
+      "category": "methods",
+      "difficulty": "入门",
+      "tags": [
+        "热图",
+        "聚类",
+        "Z-score",
+        "距离度量",
+        "层次连接"
+      ],
+      "features": [
+        "heatmap",
+        "custom_heatmap",
+        "matrix_heatmap"
+      ],
+      "scripts": [],
+      "references": [
+        "deseq2-2014"
+      ],
+      "file": "heatmap-clustering.md",
+      "updated": "2026-12-26",
+      "language": "zh-CN",
+      "translations": {},
+      "summary": "解释热图中的行标准化 Z-score、log2(x+pseudocount) 变换、四种距离度量、四种层次连接算法、within 与 global 列聚类范围，以及高变基因与差异基因筛选。",
+      "related": [
+        "normalization",
+        "pca",
+        "deg"
+      ],
+      "article_type": "concept",
+      "technical_articles": []
+    },
+    {
+      "id": "gsva-ssgsea",
+      "title": "GSVA 与 ssGSEA：单样本通路与免疫浸润评分",
+      "title_en": "GSVA and ssGSEA single-sample pathway scoring",
+      "category": "methods",
+      "difficulty": "进阶",
+      "tags": [
+        "GSVA",
+        "ssGSEA",
+        "单样本富集",
+        "免疫浸润",
+        "limma"
+      ],
+      "features": [
+        "gsva",
+        "immune"
+      ],
+      "scripts": [],
+      "references": [
+        "gsva-2013",
+        "limma-2015"
+      ],
+      "file": "gsva-ssgsea.md",
+      "updated": "2026-12-26",
+      "language": "zh-CN",
+      "translations": {},
+      "summary": "从样本内部排序到连续通路活性矩阵，解释 GSVA、ssGSEA 的核心差异、免疫浸润评分与 limma 组间比较边界。",
+      "related": [
+        "gsea",
+        "gmt",
+        "limma"
+      ],
+      "article_type": "concept",
+      "technical_articles": []
+    },
+    {
+      "id": "ppi-network",
+      "title": "蛋白质相互作用网络与拓扑布局算法",
+      "title_en": "Protein-protein interaction networks and graph layouts",
+      "category": "methods",
+      "difficulty": "进阶",
+      "tags": [
+        "PPI",
+        "STRING",
+        "互作网络",
+        "力导向布局",
+        "拓扑"
+      ],
+      "features": [
+        "network"
+      ],
+      "scripts": [],
+      "references": [],
+      "file": "ppi-network.md",
+      "updated": "2026-12-26",
+      "language": "zh-CN",
+      "translations": {},
+      "summary": "说明 STRING combined_score 置信度阈值筛选、差异基因过滤，以及 Fruchterman-Reingold、Kamada-Kawai、Circle 和 Grid 四种网络布局算法。",
+      "related": [
+        "deg",
+        "go-kegg",
+        "wgcna"
+      ],
+      "article_type": "concept",
+      "technical_articles": []
+    },
+    {
+      "id": "sc-qc-norm",
+      "title": "单细胞质控过滤、归一化与批次校正",
+      "title_en": "Single-cell QC filtering, normalization, and batch correction",
+      "category": "methods",
+      "difficulty": "入门",
+      "tags": [
+        "单细胞",
+        "质控",
+        "MAD",
+        "归一化",
+        "Harmony",
+        "批次校正"
+      ],
+      "features": [
+        "sc_qc"
+      ],
+      "scripts": [],
+      "references": [
+        "harmony-2019",
+        "limma-2015"
+      ],
+      "file": "sc-qc-norm.md",
+      "updated": "2026-12-26",
+      "language": "zh-CN",
+      "translations": {},
+      "summary": "对比固定阈值与 MAD 中位数绝对偏差自适应过滤，解析 LogNormalize、edgeR_TMM、SCTransform 归一化，以及 Harmony 与 limma removeBatchEffect 批次校正。",
+      "related": [
+        "sc-dimred-cluster",
+        "sc-trajectory",
+        "normalization"
+      ],
+      "article_type": "concept",
+      "technical_articles": []
+    },
+    {
+      "id": "sc-dimred-cluster",
+      "title": "单细胞降维、图聚类与 K-means 聚类",
+      "title_en": "Single-cell dimensionality reduction and clustering",
+      "category": "methods",
+      "difficulty": "进阶",
+      "tags": [
+        "单细胞",
+        "UMAP",
+        "t-SNE",
+        "Louvain",
+        "Leiden",
+        "Walktrap",
+        "K-means"
+      ],
+      "features": [
+        "sc_umap",
+        "kmeans"
+      ],
+      "scripts": [],
+      "references": [
+        "umap-2018",
+        "pca-2016"
+      ],
+      "file": "sc-dimred-cluster.md",
+      "updated": "2026-12-26",
+      "language": "zh-CN",
+      "translations": {},
+      "summary": "解释 PCA、UMAP 与 t-SNE 的结构保留差异，以及 Louvain、Leiden、Walktrap 图聚类和 K-means 聚类的参数选择与结果判读。",
+      "related": [
+        "sc-qc-norm",
+        "sc-trajectory",
+        "pca"
+      ],
+      "article_type": "concept",
+      "technical_articles": []
+    },
+    {
+      "id": "sc-trajectory",
+      "title": "拟时序轨迹推断算法：MST、Slingshot 与 Monocle3",
+      "title_en": "Pseudotime trajectory inference algorithms",
+      "category": "methods",
+      "difficulty": "进阶",
+      "tags": [
+        "拟时序",
+        "轨迹推断",
+        "MST",
+        "Slingshot",
+        "Monocle3"
+      ],
+      "features": [
+        "sc_trajectory"
+      ],
+      "scripts": [],
+      "references": [
+        "slingshot-2018",
+        "monocle3-2019"
+      ],
+      "file": "sc-trajectory.md",
+      "updated": "2026-12-26",
+      "language": "zh-CN",
+      "translations": {},
+      "summary": "比较 MST_Diffusion 最小生成树扩散、Slingshot 主曲线与 Monocle3 反转图嵌入的数学思路、起点设定和分支解读边界。",
+      "related": [
+        "sc-qc-norm",
+        "sc-dimred-cluster"
+      ],
+      "article_type": "concept",
+      "technical_articles": []
+    },
+    {
+      "id": "sc-filter",
+      "title": "异常细胞与双细胞剔除：MAD 过滤与人工双细胞模拟",
+      "title_en": "Outlier cell filtering and doublet removal",
+      "category": "methods",
+      "difficulty": "进阶",
+      "tags": [
+        "单细胞",
+        "双细胞",
+        "pANN_kNN",
+        "scDblFinder",
+        "DoubletFinder",
+        "MAD"
+      ],
+      "features": [
+        "sc_filter"
+      ],
+      "scripts": [],
+      "references": [
+        "doubletfinder-2019",
+        "scdblfinder-2022"
+      ],
+      "file": "sc-filter.md",
+      "updated": "2026-12-29",
+      "language": "zh-CN",
+      "translations": {},
+      "summary": "对比固定阈值与 MAD 线粒体死细胞过滤标准，解析 pANN_kNN 人工双细胞模拟、DoubletFinder 与 scDblFinder 的异型双细胞识别原理。",
+      "related": [
+        "sc-qc-norm",
+        "sc-dimred-cluster"
+      ],
+      "article_type": "concept",
+      "technical_articles": []
+    },
+    {
+      "id": "sc-cellcomm",
+      "title": "单细胞通讯与配体-受体互作推断",
+      "title_en": "Single-cell communication and ligand-receptor inference",
+      "category": "methods",
+      "difficulty": "进阶",
+      "tags": [
+        "单细胞通讯",
+        "配体-受体",
+        "CellChat",
+        "CellPhoneDB",
+        "置换检验"
+      ],
+      "features": [
+        "sc_cellcomm"
+      ],
+      "scripts": [],
+      "references": [
+        "cellchat-2021"
+      ],
+      "file": "sc-cellcomm.md",
+      "updated": "2026-12-29",
+      "language": "zh-CN",
+      "translations": {},
+      "summary": "对比表达乘积与置换检验评分、CellChat 质量作用定律概率模型与 CellPhoneDB 均值置换框架。",
+      "related": [
+        "sc-dimred-cluster",
+        "sc-trajectory"
+      ],
+      "article_type": "concept",
+      "technical_articles": []
+    },
+    {
+      "id": "tb-cohort-case",
+      "title": "顶刊真实队列实例：肺结核全血与肺组织转录组整合分析",
+      "title_en": "Real-world TB cohort case study: whole blood and lung tissue RNA-seq",
+      "category": "workflows",
+      "difficulty": "进阶",
+      "tags": [
+        "肺结核",
+        "GSE107994",
+        "GSE148036",
+        "DESeq2",
+        "fgsea",
+        "跨队列验证"
+      ],
+      "features": [
+        "bulk",
+        "pca",
+        "deg",
+        "gsea"
+      ],
+      "scripts": [],
+      "references": [
+        "singhania-2018",
+        "cai-2020",
+        "deseq2-2014",
+        "fgsea-docs"
+      ],
+      "file": "tb-cohort-case.md",
+      "updated": "2026-12-26",
+      "language": "zh-CN",
+      "translations": {},
+      "summary": "以 GSE107994（175 例外周全血）和 GSE148036（20 例肺组织）两个真实队列为例，演示样本质控剔除、PCA 方差结构、DESeq2 差异检验、fgsea 通路富集与跨组织重叠验证。",
+      "related": [
+        "bulk-rnaseq",
+        "pca",
+        "deg",
+        "gsea"
+      ],
+      "article_type": "concept",
+      "technical_articles": []
+    },
+    {
+      "id": "pls-oplsda",
+      "title": "PLS 与 OPLS-DA：有监督判别与正交分解",
+      "title_en": "PLS-DA and OPLS-DA discriminant analysis",
+      "category": "methods",
+      "difficulty": "进阶",
+      "tags": [
+        "PLS-DA",
+        "OPLS-DA",
+        "NIPALS",
+        "VIP",
+        "S-Plot",
+        "有监督降维"
+      ],
+      "features": [
+        "pls",
+        "oplsda"
+      ],
+      "scripts": [],
+      "references": [
+        "trygg-2002",
+        "worley-2013",
+        "deseq2-2014"
+      ],
+      "file": "pls-oplsda.md",
+      "updated": "2026-12-29",
+      "language": "zh-CN",
+      "translations": {},
+      "summary": "对比无监督 PCA，解析 PLS-DA 的 NIPALS 潜变量提取与 R²/Q² 交叉验证、OPLS-DA 预测/正交成分分解、VIP 与 S-Plot 候选特征筛选及小样本伪分离陷阱。",
+      "related": [
+        "pca",
+        "deg",
+        "normalization"
       ],
       "article_type": "concept",
       "technical_articles": []

@@ -121,16 +121,25 @@ tb_annotated_heatmap <- function(spec, cfg, analysis, root, directory, engine) {
   joined <- unique(joined)
   joined <- joined[order(match(joined$Pathway, unique(mapped$Pathway)), joined$padj,
     -abs(joined$log2FoldChange), joined$matched_id), , drop = FALSE]
-  ids <- head(unique(joined$matched_id), spec$params$heatmap_top)
+  prefiltered <- identical(spec$params$heatmap_input_mode, "prefiltered")
+  ids <- unique(joined$matched_id)
+  if (prefiltered) {
+    missing <- setdiff(analysis$deg$gene_id, ids)
+    if (length(missing)) stop("筛选后 DEG 中有基因缺少表达值或有效通路注释，请查看匹配报告。")
+  } else ids <- head(ids, spec$params$heatmap_top)
   joined <- joined[joined$matched_id %in% ids, , drop = FALSE]
   matrix <- expression[joined$matched_id, , drop = FALSE]
-  keep <- apply(matrix, 1L, function(x) all(is.finite(x)) && stats::sd(x) > 0)
+  constant <- apply(matrix, 1L, stats::sd) == 0
+  keep <- if (prefiltered) rep(TRUE, nrow(matrix)) else !constant
   joined <- joined[keep, , drop = FALSE]; matrix <- matrix[keep, , drop = FALSE]
   if (!nrow(matrix)) stop("匹配基因无可绘制的非恒定表达。")
   rownames(matrix) <- make.unique(paste(joined$matched_id, joined$Pathway, sep = " | "))
   engine$write_table(cbind(joined, as.data.frame(matrix, check.names = FALSE)), file.path(output, "annotated_expression.csv"))
   before <- matrix
-  if (spec$params$row_scale) matrix <- t(scale(t(matrix)))
+  if (spec$params$row_scale) {
+    matrix <- t(scale(t(matrix)))
+    if (prefiltered) matrix[constant, ] <- 0
+  }
   selection <- cfg$selection
   order_rows <- function(ids) if (isTRUE(spec$params$cluster_rows) && length(ids) > 1L)
     ids[stats::hclust(engine$compute_distance(matrix[ids, , drop = FALSE], selection$distance), method = selection$linkage)$order] else ids

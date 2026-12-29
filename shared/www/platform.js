@@ -4,6 +4,7 @@
   let connected = false;
   let initialized = false;
   let routeTarget = null;
+  let pendingRoute = null;
   let nonce = 0;
 
   // All projects share one local Shiny application, including on a deep-link refresh.
@@ -18,7 +19,21 @@
     return project.name_en + (project.stage ? ` (${project.stage})` : '');
   }
 
+  function workstationRoute(feature, runId) {
+    const params = new URLSearchParams();
+    if (feature !== 'home') params.set('tool', feature);
+    if (runId) params.set('run', runId);
+    const query = params.toString();
+    return query ? `/workstation?${query}` : '/workstation';
+  }
+
+  function replaceRoute(route) {
+    if (location.pathname + location.search !== route) history.replaceState({}, '', route);
+  }
+
   function applyRoute(url, dispatch = true) {
+    pendingRoute = null;
+    routeTarget = null;
     const project =
       config.projects.find(
         (entry) => url.pathname === entry.route || url.pathname.startsWith(`${entry.route}/`),
@@ -35,13 +50,34 @@
     if (knowledge) {
       BioMethod.render(url, label(project));
     } else {
-      document.title = label(project) + ' · 生信分析工作站';
+      document.title = label(project);
       if (dispatch && connected) {
+        const runId = url.searchParams.get('run');
+        const action = url.searchParams.get('action');
+        const hasAction = ['check_updates', 'report_issue'].includes(action);
+        if (runId || hasAction) {
+          pendingRoute = {
+            run: runId ? ++nonce : null,
+            action: hasAction ? ++nonce : null,
+            runId: null,
+          };
+        }
         const tool = url.searchParams.get('tool') || 'home';
-        routeTarget = config.tools.includes(tool) ? tool : 'home';
-        if (routeTarget === 'home')
-          Shiny.setInputValue('platform_home', ++nonce, { priority: 'event' });
-        else Shiny.setInputValue('tool_id', routeTarget, { priority: 'event' });
+        if (runId) {
+          Shiny.setInputValue('platform_run', { id: runId, nonce: pendingRoute.run }, {
+            priority: 'event',
+          });
+        } else {
+          routeTarget = config.tools.includes(tool) ? tool : 'home';
+          if (routeTarget === 'home')
+            Shiny.setInputValue('platform_home', ++nonce, { priority: 'event' });
+          else Shiny.setInputValue('tool_id', routeTarget, { priority: 'event' });
+        }
+        if (hasAction) {
+          Shiny.setInputValue('platform_action', { action, nonce: pendingRoute.action }, {
+            priority: 'event',
+          });
+        }
       }
     }
     document.dispatchEvent(new Event('shiny:visualchange'));
@@ -57,17 +93,25 @@
 
   window.ResearchPlatform = { config, navigate, label };
   document.addEventListener('DOMContentLoaded', () => {
-    Shiny.addCustomMessageHandler('platform-feature', ({ feature }) => {
-      if (document.body.dataset.project !== 'workstation') return;
+    Shiny.addCustomMessageHandler('platform-feature', ({ feature, runId }) => {
+      if (document.body.dataset.project !== 'workstation' || pendingRoute) return;
       if (routeTarget && feature !== routeTarget) return;
       routeTarget = null;
-      const route =
-        feature === 'home' ? '/workstation' : `/workstation?tool=${encodeURIComponent(feature)}`;
-      if (location.pathname + location.search !== route) history.replaceState({}, '', route);
+      const params = new URLSearchParams(location.search);
+      replaceRoute(workstationRoute(feature, params.has('run') ? runId : null));
+    });
+    Shiny.addCustomMessageHandler('platform-route-consumed', ({ kind, nonce, feature, runId }) => {
+      if (!pendingRoute || pendingRoute[kind] !== nonce) return;
+      pendingRoute[kind] = null;
+      if (kind === 'run') pendingRoute.runId = runId;
+      if (pendingRoute.run || pendingRoute.action) return;
+      replaceRoute(workstationRoute(feature, pendingRoute.runId));
+      pendingRoute = null;
+      routeTarget = null;
     });
     window.jQuery(document).on('shiny:connected.platform', () => {
       connected = true;
-      if (!initialized) {
+      if (!initialized || pendingRoute) {
         initialized = true;
         applyRoute(new URL(location.href));
       }

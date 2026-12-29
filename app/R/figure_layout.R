@@ -48,9 +48,9 @@ tb_figure_positions <- function(bundle, style) {
   opt <- tb_figure_layout_options(style, n)
   paper_ratio <- style$width / style$height
   aspects <- vapply(bundle$images, function(image) image$crop[3L] / image$crop[4L], numeric(1))
-  margin <- .025
-  gx <- .022
-  gy <- .016
+  margin <- (style$panel_margin %||% 2.5) / 100
+  gx <- (style$panel_gap_x %||% 2.2) / 100
+  gy <- (style$panel_gap_y %||% 1.6) / 100
   label_band <- 1.45 * style$panel_label_size / (72 * style$height)
   tags <- switch(style$panel_sequence, abc = letters[seq_len(n)], numeric = as.character(seq_len(n)),
     roman = intToUtf8(0x2160 + seq_len(n) - 1L, multiple = TRUE))

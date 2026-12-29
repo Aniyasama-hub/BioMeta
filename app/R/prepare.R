@@ -6,8 +6,12 @@ choose_expression <- function(analysis, selection) {
 }
 
 compute_distance <- function(matrix, method) {
+  if (!method %in% c("euclidean", "manhattan", "pearson", "spearman")) stop("不支持的聚类距离。")
+  if (exists("tb_rust_dist", mode = "function")) {
+    fast <- tb_rust_dist(matrix, method, axis = "rows")
+    if (!is.null(fast)) return(fast)
+  }
   if (method %in% c("euclidean", "manhattan")) return(stats::dist(matrix, method = method))
-  if (!method %in% c("pearson", "spearman")) stop("不支持的聚类距离。")
   correlation <- stats::cor(t(matrix), method = method)
   if (any(!is.finite(correlation))) stop("相关距离遇到常数向量，请换欧氏距离。")
   stats::as.dist(pmax(1 - correlation, 0))
@@ -63,8 +67,9 @@ prepare_heatmap <- function(analysis, selection) {
     targets$GeneKey <- trimws(targets$GeneKey)
     matches <- lapply(seq_len(nrow(targets)), function(i) {
       key <- targets$GeneKey[i]
-      ids <- analysis$genes$gene_id[analysis$genes$gene_id == key |
-                                    (!is.na(analysis$genes$gene_name) & analysis$genes$gene_name == key)]
+      direct <- analysis$genes$gene_id == key
+      by_name <- !is.na(analysis$genes$gene_name) & analysis$genes$gene_name == key
+      ids <- analysis$genes$gene_id[if (isTRUE(selection$prefer_target_id) && any(direct)) direct else direct | by_name]
       data.frame(GeneKey = key, gene_id = if (length(ids)) ids else NA_character_,
                   status = if (!length(ids)) "unmatched" else ifelse(ids %in% rownames(expression),
                                                                           "matched", "filtered_from_model"),
@@ -80,27 +85,37 @@ prepare_heatmap <- function(analysis, selection) {
     selected <- selected[order(selected$padj, -abs(selected[[selection$lfc_column]]),
                                 selected$gene_id), , drop = FALSE]
     ids <- head(selected$gene_id, selection$heatmap_top_n)
+  } else if (selection$heatmap_mode == "all") {
+    ids <- rownames(expression)
   } else if (selection$heatmap_mode == "variable") {
     if (!nrow(expression)) stop("剔除异常基因注释后没有可绘制的基因。")
     variances <- apply(expression, 1, stats::var)
     ids <- head(names(sort(variances, decreasing = TRUE)), selection$heatmap_top_n)
-  } else stop("heatmap_mode须为deg/variable/custom。")
+  } else stop("heatmap_mode须为deg/variable/custom/all。")
   matrix <- expression[intersect(ids, rownames(expression)), , drop = FALSE]
   if (!nrow(matrix)) stop("没有可绘制基因；完整分析已保留，请检查筛选或基因匹配报告。")
   constant <- apply(matrix, 1, stats::sd) == 0
   excluded <- rbind(excluded, data.frame(gene_id = rownames(matrix)[constant],
     gene_name = genes$gene_name[match(rownames(matrix)[constant], genes$gene_id)], reason = rep("zero_variance", sum(constant))))
-  matrix <- matrix[!constant, , drop = FALSE]
+  if (selection$heatmap_mode == "all") {
+    excluded <- excluded[excluded$reason != "zero_variance", , drop = FALSE]
+  } else matrix <- matrix[!constant, , drop = FALSE]
   if (!nrow(matrix)) stop("所选基因全部无样本间变异。")
   before_scale <- matrix
-  if (selection$row_zscore) matrix <- t(scale(t(matrix)))
+  if (selection$row_zscore) {
+    matrix <- t(scale(t(matrix)))
+    if (selection$heatmap_mode == "all") matrix[constant, ] <- 0
+  }
   # 保存未截断Z-score；颜色范围只由style控制，避免永久丢失极值。
   row_tree <- NULL
   if (selection$linkage == "ward.D2" && selection$distance != "euclidean") {
     stop("ward.D2须搭配euclidean距离。")
   }
   if (selection$cluster_rows && nrow(matrix) > 1) {
-    row_tree <- stats::hclust(compute_distance(matrix, selection$distance), method = selection$linkage)
+    distance <- selection$distance
+    if (selection$heatmap_mode == "all" && any(constant) && distance %in% c("pearson", "spearman"))
+      stop("恒定行无法计算相关距离；请选择欧氏距离或曼哈顿距离。")
+    row_tree <- stats::hclust(compute_distance(matrix, distance), method = selection$linkage)
   }
   row_order <- if (is.null(row_tree)) seq_len(nrow(matrix)) else row_tree$order
   sample_annotation <- analysis$samples[colnames(matrix), c("condition", "batch"), drop = FALSE]
@@ -255,10 +270,15 @@ prepare_bundle <- function(analysis, cfg, type, pathways = NULL) {
     ids <- head(table$term_id[order(metric, -abs(table$logFC), na.last = NA)], selection$pathway_top_n)
     matrix <- pathways$gsva$scores[ids, , drop = FALSE]
     constant <- apply(matrix, 1, stats::sd) == 0
-    matrix <- matrix[!constant, , drop = FALSE]
+    if (selection$heatmap_mode == "all") {
+    excluded <- excluded[excluded$reason != "zero_variance", , drop = FALSE]
+  } else matrix <- matrix[!constant, , drop = FALSE]
     if (!nrow(matrix)) stop("GSVA所选通路全部恒定。")
     unscaled <- matrix
-    if (selection$row_zscore) matrix <- t(scale(t(matrix)))
+    if (selection$row_zscore) {
+    matrix <- t(scale(t(matrix)))
+    if (selection$heatmap_mode == "all") matrix[constant, ] <- 0
+  }
     annotation <- analysis$samples[colnames(matrix), c("condition", "batch"), drop = FALSE]
     row_order <- if (isTRUE(selection$cluster_rows) && nrow(matrix) > 1L)
       stats::hclust(compute_distance(matrix, selection$distance), method = selection$linkage)$order else seq_len(nrow(matrix))

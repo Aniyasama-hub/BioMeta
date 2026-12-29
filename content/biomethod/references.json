@@ -10,7 +10,8 @@
     "summary": "PCA 的综述，解释方差最大化、正交主成分与适用边界。",
     "articles": [
       "pca",
-      "pca-code"
+      "pca-code",
+      "sc-dimred-cluster"
     ],
     "verified_on": "2026-11-07"
   },
@@ -29,7 +30,10 @@
       "bulk-rnaseq",
       "deg-code",
       "normalization-code",
-      "bulk-rnaseq-code"
+      "bulk-rnaseq-code",
+      "heatmap-clustering",
+      "tb-cohort-case",
+      "pls-oplsda"
     ],
     "verified_on": "2026-11-08"
   },
@@ -44,7 +48,9 @@
     "summary": "limma 的线性模型、经验贝叶斯与表达分析应用。",
     "articles": [
       "limma",
-      "limma-code"
+      "limma-code",
+      "gsva-ssgsea",
+      "sc-qc-norm"
     ],
     "verified_on": "2026-11-07"
   },
@@ -123,7 +129,8 @@
     "summary": "工作站实际调用的预排序 GSEA 实现，应记录已安装版本。",
     "articles": [
       "gsea",
-      "gsea-code"
+      "gsea-code",
+      "tb-cohort-case"
     ],
     "verified_on": "2026-11-07"
   },
@@ -138,7 +145,8 @@
     "summary": "R 的 PCA 函数说明，包含中心化、缩放、SVD、样本得分和负荷的返回结构。请结合实际 R 版本阅读。",
     "articles": [
       "pca",
-      "pca-code"
+      "pca-code",
+      "sc-dimred-cluster"
     ],
     "verified_on": "2026-11-08"
   },
@@ -331,5 +339,175 @@
       "wgcna"
     ],
     "verified_on": "2026-11-10"
+  },
+  {
+    "id": "singhania-2018",
+    "title": "A modular transcriptional signature identifies phenotypic heterogeneity of human tuberculosis infection",
+    "authors": "A. Singhania; R. Verma; C. M. Graham; J. Lee; T. Tran; M. Richardson; P. Lecine; P. Leissner; M. P. R. Berry; R. J. Wilkinson; K. Kaiser; M. Rodrigue; G. Woltmann; P. Haldar; A. O'Garra",
+    "year": 2018,
+    "journal": "Nature Communications",
+    "doi": "10.1038/s41467-018-04579-w",
+    "url": "https://doi.org/10.1038/s41467-018-04579-w",
+    "summary": "GSE107994 英国 Leicester 人类外周全血肺结核队列（PMID: 29921861）。",
+    "articles": [
+      "tb-cohort-case",
+      "bulk-rnaseq"
+    ],
+    "verified_on": "2026-12-26"
+  },
+  {
+    "id": "cai-2020",
+    "title": "Human lung tissue tuberculosis RNA-seq cohort (GSE148036)",
+    "authors": "Y. Cai; Y. Dai; Y. Wang; Q. Yang; J. Guo; C. Wei; W. Chen; H. Huang; J. Zhu; C. Zhang; W. Zheng; Z. Wen; H. Liu; M. Zhang; S. Xing; Q. Jin; C. G. Feng; X. Chen",
+    "year": 2020,
+    "journal": "Communications Biology",
+    "doi": null,
+    "url": "https://pubmed.ncbi.nlm.nih.gov/33097805/",
+    "summary": "GSE148036 人类肺组织肺结核 RNA-seq 队列（PMID: 33097805）。",
+    "articles": [
+      "tb-cohort-case",
+      "bulk-rnaseq"
+    ],
+    "verified_on": "2026-12-26"
+  },
+  {
+    "id": "gsva-2013",
+    "title": "GSVA: gene set variation analysis for microarray and RNA-seq data",
+    "authors": "S. Hänzelmann; R. Castelo; J. Guinney",
+    "year": 2013,
+    "journal": "BMC Bioinformatics",
+    "doi": "10.1186/1471-2105-14-7",
+    "url": "https://doi.org/10.1186/1471-2105-14-7",
+    "summary": "GSVA 非参数核密度变换与单样本通路活性评分方法。",
+    "articles": [
+      "gsva-ssgsea"
+    ],
+    "verified_on": "2026-12-26"
+  },
+  {
+    "id": "slingshot-2018",
+    "title": "Slingshot: cell lineage and pseudotime inference for single-cell transcriptomics",
+    "authors": "K. Street; D. Risso; R. B. Fletcher; D. Das; J. Ngai; N. Yosef; E. Purdom; S. Dudoit",
+    "year": 2018,
+    "journal": "BMC Genomics",
+    "doi": "10.1186/s12864-018-4772-0",
+    "url": "https://doi.org/10.1186/s12864-018-4772-0",
+    "summary": "基于簇级最小生成树与同步主曲线的单细胞拟时序推断方法。",
+    "articles": [
+      "sc-trajectory"
+    ],
+    "verified_on": "2026-12-26"
+  },
+  {
+    "id": "monocle3-2019",
+    "title": "The single-cell transcriptional landscape of mammalian organogenesis",
+    "authors": "J. Cao; M. Spielmann; X. Qiu; X. Huang; D. M. Ibrahim; A. J. Hill; F. Zhang; S. Mundlos; L. Christiansen; F. J. Steemers; C. Trapnell; J. Shendure",
+    "year": 2019,
+    "journal": "Nature",
+    "doi": "10.1038/s41586-019-0969-x",
+    "url": "https://doi.org/10.1038/s41586-019-0969-x",
+    "summary": "Monocle3 反转图嵌入与大规模单细胞发育轨迹构建。",
+    "articles": [
+      "sc-trajectory"
+    ],
+    "verified_on": "2026-12-26"
+  },
+  {
+    "id": "umap-2018",
+    "title": "UMAP: Uniform Manifold Approximation and Projection for Dimension Reduction",
+    "authors": "L. McInnes; J. Healy; J. Melville",
+    "year": 2018,
+    "journal": "arXiv",
+    "doi": "10.48550/arXiv.1802.03426",
+    "url": "https://arxiv.org/abs/1802.03426",
+    "summary": "UMAP 流形降维算法的原始预印本论文。",
+    "articles": [
+      "sc-dimred-cluster"
+    ],
+    "verified_on": "2026-12-26"
+  },
+  {
+    "id": "harmony-2019",
+    "title": "Fast, sensitive and accurate integration of single-cell data with Harmony",
+    "authors": "I. Korsunsky; N. Millard; J. Fan; K. Slowikowski; F. Zhang; K. Wei; Y. Baglaenko; M. Brenner; P.-r. Loh; S. Raychaudhuri",
+    "year": 2019,
+    "journal": "Nature Methods",
+    "doi": "10.1038/s41592-019-0619-0",
+    "url": "https://doi.org/10.1038/s41592-019-0619-0",
+    "summary": "基于低维空间迭代软聚类的单细胞批次校正方法 Harmony。",
+    "articles": [
+      "sc-qc-norm"
+    ],
+    "verified_on": "2026-12-26"
+  },
+  {
+    "id": "doubletfinder-2019",
+    "title": "DoubletFinder: Doublet Detection in Single-Cell RNA Sequencing Data Using Artificial Nearest Neighbors",
+    "authors": "C. S. McGinnis; L. M. Murrow; Z. J. Gartner",
+    "year": 2019,
+    "journal": "Cell Systems",
+    "doi": "10.1016/j.cels.2019.03.003",
+    "url": "https://doi.org/10.1016/j.cels.2019.03.003",
+    "summary": "基于人工双细胞混合与近邻比例 pANN 的单细胞双细胞检测方法。",
+    "articles": [
+      "sc-filter"
+    ],
+    "verified_on": "2026-12-29"
+  },
+  {
+    "id": "scdblfinder-2022",
+    "title": "Doublet identification in single-cell sequencing data using scDblFinder",
+    "authors": "P.-L. Germain; A. Lun; C. Garcia Meixide; W. Macnair; M. D. Robinson",
+    "year": 2021,
+    "journal": "F1000Research",
+    "doi": "10.12688/f1000research.73600.2",
+    "url": "https://doi.org/10.12688/f1000research.73600.2",
+    "summary": "面向跨簇异型双细胞的高效分类检测框架 scDblFinder。",
+    "articles": [
+      "sc-filter"
+    ],
+    "verified_on": "2026-12-29"
+  },
+  {
+    "id": "cellchat-2021",
+    "title": "Inference and analysis of cell-cell communication using CellChat",
+    "authors": "S. Jin; C. F. Guerrero-Juarez; L. Zhang; I. Chang; R. Ramos; C.-H. Kuan; P. Myung; M. V. Plikus; Q. Nie",
+    "year": 2021,
+    "journal": "Nature Communications",
+    "doi": "10.1038/s41467-021-21246-9",
+    "url": "https://doi.org/10.1038/s41467-021-21246-9",
+    "summary": "基于质量作用定律与信号通路层级汇总的单细胞通讯推断框架 CellChat。",
+    "articles": [
+      "sc-cellcomm"
+    ],
+    "verified_on": "2026-12-29"
+  },
+  {
+    "id": "trygg-2002",
+    "title": "Orthogonal projections to latent structures (O-PLS)",
+    "authors": "J. Trygg; S. Wold",
+    "year": 2002,
+    "journal": "Journal of Chemometrics",
+    "doi": "10.1002/cem.695",
+    "url": "https://doi.org/10.1002/cem.695",
+    "summary": "提出 O-PLS 正交潜结构投影，将特征矩阵分解为与响应相关的预测成分及与响应正交的结构化噪声成分。",
+    "articles": [
+      "pls-oplsda"
+    ],
+    "verified_on": "2026-12-29"
+  },
+  {
+    "id": "worley-2013",
+    "title": "Multivariate Analysis in Metabolomics",
+    "authors": "B. Worley; R. Powers",
+    "year": 2013,
+    "journal": "Current Metabolomics",
+    "doi": "10.2174/2213235X11301010092",
+    "url": "https://doi.org/10.2174/2213235X11301010092",
+    "summary": "系统对比 PCA 与 PLS-DA/OPLS-DA 在高维组学中的协同用法，剖析小样本过拟合、伪分离陷阱及 Q² 交叉验证原则。",
+    "articles": [
+      "pls-oplsda"
+    ],
+    "verified_on": "2026-12-29"
   }
 ]

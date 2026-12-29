@@ -78,9 +78,10 @@
 }
 
 # ggplot 图统一使用英寸尺寸；svg 采用 svglite，tiff 使用 LZW 压缩。
-.save_ggplot_bundle <- function(plot, output_dir, style) {
+.save_ggplot_bundle <- function(plot, output_dir, style, stem = "figure") {
   dir.create(output_dir, recursive = TRUE, showWarnings = FALSE)
-  paths <- file.path(output_dir, paste0("figure.", style$formats))
+  paths <- file.path(output_dir, paste0(stem, ".", style$formats))
+  if (inherits(plot, "ggplot")) plot <- .apply_legend_ncol(plot, style)
   for (i in seq_along(style$formats)) {
     format <- style$formats[[i]]
     args <- list(
@@ -104,7 +105,7 @@
   if (format == "tiff") grDevices::tiff(path, width = style$width, height = style$height, units = "in", res = style$dpi, compression = "lzw", bg = style$background)
   if (format == "pdf") grDevices::pdf(path, width = style$width, height = style$height, bg = style$background, family = style$font_family)
   on.exit(grDevices::dev.off(), add = TRUE)
-  .draw_heatmap_legends(heatmap$plot, heatmap$legends, style)
+  .draw_heatmap_legends(heatmap$plot, heatmap$legends, style, column_label_padding = heatmap$column_label_padding)
 }
 
 # 导出 ComplexHeatmap 至要求的图像格式。
@@ -118,6 +119,27 @@
 }
 
 
+.legend_alignment <- function(style) unname(c(start = 0, center = .5, end = 1)[style$legend_align])
+
+.legend_direction <- function(style) {
+  dir <- style$legend_direction %||% "auto"
+  if (dir %in% c("horizontal", "vertical")) dir
+  else if (style$legend_position %in% c("top", "bottom")) "horizontal" else "vertical"
+}
+
+.apply_legend_ncol <- function(plot, style) {
+  ncol <- as.integer(style$legend_ncol %||% 0L)
+  if (!is.finite(ncol) || ncol <= 0L) return(plot)
+  byrow <- .legend_direction(style) == "horizontal"
+  for (i in seq_along(plot$scales$scales)) {
+    sc <- plot$scales$scales[[i]]
+    if (any(sc$aesthetics %in% c("colour", "fill")) && isTRUE(sc$is_discrete())) {
+      sc$guide <- ggplot2::guide_legend(ncol = ncol, byrow = byrow)
+    }
+  }
+  plot
+}
+
 .plot_theme <- function(style, void = FALSE) {
   theme <- if (void) ggplot2::theme_void(base_size = style$base_size, base_family = style$font_family) else {
     switch(style$plot_theme, minimal = ggplot2::theme_minimal, bw = ggplot2::theme_bw,
@@ -125,11 +147,18 @@
   }
   align <- .legend_alignment(style)
   justify <- if (style$legend_position %in% c("top", "bottom")) c(align, .5) else c(.5, 1-align)
-  theme + ggplot2::theme(legend.position = style$legend_position, legend.justification = justify,
+  key_sp <- grid::unit(style$legend_key_spacing %||% 1.5, "mm")
+  margin_mm <- if (void) 1 else (style$plot_margin %||% 5)
+  theme + ggplot2::theme(legend.position = style$legend_position,
+    legend.direction = .legend_direction(style),
+    legend.justification = justify,
     legend.text = ggplot2::element_text(size = style$legend_text_size),
     legend.title = ggplot2::element_text(size = style$legend_title_size),
     legend.key.size = grid::unit(style$legend_key_size, "mm"),
+    legend.key.spacing.x = key_sp,
+    legend.key.spacing.y = key_sp,
     legend.box.spacing = grid::unit(style$legend_gap, "mm"),
+    plot.margin = ggplot2::margin(margin_mm, margin_mm, margin_mm, margin_mm, "mm"),
     plot.background = ggplot2::element_rect(fill = style$background, color = NA),
     panel.background = ggplot2::element_rect(fill = style$background, color = NA))
 }
@@ -138,12 +167,16 @@
 .plot_pca <- function(data, extras, style) {
   required <- c("sample_id", "condition", "PC1", "PC2")
   if (!all(required %in% names(data))) stop("PCA data 缺少必要列。", call. = FALSE)
-  variance <- extras$variance
-  if (length(variance) < 2) stop("PCA extras$variance 需包含 PC1、PC2 方差百分比。", call. = FALSE)
+  axis_labels <- extras$axis_labels
+  if (length(axis_labels) != 2L) {
+    variance <- extras$variance
+    if (length(variance) < 2L) stop("PCA extras$variance 需包含 PC1、PC2 方差百分比。", call. = FALSE)
+    axis_labels <- sprintf("PC%d (%.1f%%)", 1:2, variance[1:2])
+  }
   data$condition <- as.factor(data$condition)
   p <- ggplot2::ggplot(data, ggplot2::aes(x = PC1, y = PC2, color = condition)) +
     ggplot2::geom_point(size = style$point_size, alpha = style$point_alpha, shape = as.integer(style$point_shape)) +
-    ggplot2::labs(x = sprintf("PC1 (%.1f%%)", variance[[1]]), y = sprintf("PC2 (%.1f%%)", variance[[2]]), color = NULL) +
+    ggplot2::labs(x = axis_labels[[1L]], y = axis_labels[[2L]], color = NULL) +
     .plot_theme(style)
   p <- p + ggplot2::scale_color_manual(values = .group_palette(levels(data$condition), style$group_colors, style$palette))
   if (isTRUE(style$pca_ellipse_2d)) {
@@ -174,7 +207,81 @@
       seed = 1, show.legend = FALSE
     )
   }
-  p
+  if (isTRUE(style$pca_marginal_2d)) .pca_with_marginals(p, data, style) else p
+}
+
+# 同一主成分共用分箱或带宽；密度按组归一化，直方图保留真实计数。
+# 位置与带宽沿用 PCA 得分单位；adjust 越大越平滑，bins 越大柱子越窄。
+.pca_projection_data <- function(data, component, style, limits) {
+  values <- data[[component]]
+  if (any(!is.finite(values))) stop("PCA 投影坐标必须为有限数值。", call. = FALSE)
+  breaks <- seq(limits[1L], limits[2L], length.out = as.integer(style$pca_marginal_bins) + 1L)
+  bandwidth <- if (length(values) > 1L) stats::bw.nrd0(values) * style$pca_marginal_adjust else 0
+  if (!is.finite(bandwidth) || bandwidth <= 0) bandwidth <- diff(limits) / 20
+  tables <- lapply(split(values, factor(data$condition), drop = TRUE), function(x) {
+    if (style$pca_marginal_type == "histogram") {
+      h <- graphics::hist(x, breaks = breaks, include.lowest = TRUE, plot = FALSE)
+      return(data.frame(kind = "histogram", position = h$mids, value = h$counts,
+        lower = head(breaks, -1L), upper = tail(breaks, -1L), bandwidth = NA_real_, n = length(x)))
+    }
+    # 不用人为宽度给单个或恒定观测生成看似有分布的峰；保留实际位置刻线。
+    if (length(x) < 2L || length(unique(x)) < 2L)
+      return(data.frame(kind = "rug", position = x, value = 0,
+        lower = NA_real_, upper = NA_real_, bandwidth = NA_real_, n = length(x)))
+    d <- stats::density(x, bw = bandwidth, from = limits[1L], to = limits[2L], n = 256L)
+    data.frame(kind = "density", position = d$x, value = d$y,
+      lower = NA_real_, upper = NA_real_, bandwidth = d$bw, n = length(x))
+  })
+  do.call(rbind, lapply(names(tables), function(group)
+    data.frame(component = component, condition = group, tables[[group]], row.names = NULL)))
+}
+
+.pca_projection_plot <- function(table, data, component, limits, style, vertical = FALSE) {
+  colors <- .group_palette(levels(factor(data$condition)), style$group_colors, style$palette)
+  curves <- table[table$kind != "rug", , drop = FALSE]
+  p <- ggplot2::ggplot(curves, ggplot2::aes(position, value, color = condition, fill = condition))
+  if (style$pca_marginal_type == "histogram") {
+    p <- p + ggplot2::geom_rect(ggplot2::aes(xmin = lower, xmax = upper, ymin = 0, ymax = value),
+      alpha = style$pca_marginal_alpha, linewidth = .25)
+  } else {
+    p <- p + ggplot2::geom_area(position = "identity", alpha = style$pca_marginal_alpha, linewidth = .5)
+  }
+  rug <- data.frame(position = data[[component]], condition = as.character(data$condition))
+  p <- p + ggplot2::geom_rug(data = rug, ggplot2::aes(x = position, color = condition),
+      inherit.aes = FALSE, sides = "b", alpha = .65, length = grid::unit(1.8, "mm")) +
+    ggplot2::scale_color_manual(values = colors) + ggplot2::scale_fill_manual(values = colors) +
+    ggplot2::scale_y_continuous(limits = c(0, NA), expand = ggplot2::expansion(mult = c(0, .05))) +
+    .plot_theme(style, void = TRUE) + ggplot2::theme(legend.position = "none")
+  p + if (vertical) ggplot2::coord_flip(xlim = limits, expand = FALSE) else
+    ggplot2::coord_cartesian(xlim = limits, expand = FALSE)
+}
+
+.pca_with_marginals <- function(plot, data, style) {
+  # 提前测量字体与面板时使用内存设备，避免生成额外的 Rplots.pdf。
+  if (grDevices::dev.cur() == 1L) {
+    grDevices::pdf(NULL)
+    on.exit(grDevices::dev.off(), add = TRUE)
+  }
+  params <- ggplot2::ggplot_build(plot)$layout$panel_params[[1L]]
+  tables <- list(.pca_projection_data(data, "PC1", style, params$x.range),
+    .pca_projection_data(data, "PC2", style, params$y.range))
+  panel_only <- function(p) {
+    g <- ggplot2::ggplotGrob(p)
+    g$grobs[[which(g$layout$name == "panel")]]
+  }
+  top <- panel_only(.pca_projection_plot(tables[[1L]], data, "PC1", params$x.range, style))
+  right <- panel_only(.pca_projection_plot(tables[[2L]], data, "PC2", params$y.range, style, TRUE))
+  g <- ggplot2::ggplotGrob(plot)
+  panel <- g$layout[g$layout$name == "panel", ]
+  g <- gtable::gtable_add_rows(g, grid::unit.c(grid::unit(style$pca_marginal_size, "null"),
+    grid::unit(2, "mm")), pos = panel$t - 1L)
+  g <- gtable::gtable_add_cols(g, grid::unit.c(grid::unit(2, "mm"),
+    grid::unit(style$pca_marginal_size, "null")), pos = panel$r)
+  g <- gtable::gtable_add_grob(g, top, t = panel$t, l = panel$l, r = panel$r, name = "PC1-projection")
+  g <- gtable::gtable_add_grob(g, right, t = panel$t + 2L, b = panel$b + 2L,
+    l = panel$r + 2L, name = "PC2-projection")
+  attr(g, "pca_projection_data") <- do.call(rbind, tables)
+  g
 }
 
 # 火山图只显示输入数据标记的标签，不重新计算显著性筛选。
@@ -361,6 +468,9 @@
         Pathway = .filled_row_labels(wrapped[match(labels, levels)], fills[match(labels, levels)], style$pathway_font_size,
           style$font_family, style$pathway_font_face, style$pathway_font_color), show_annotation_name = FALSE)
   }
+  column_font <- grid::gpar(fontsize = style$column_font_size, fontfamily = style$font_family)
+  column_label_width <- ComplexHeatmap::max_text_width(colnames(matrix_data), gp = column_font)
+  rotation <- style$column_rotation * pi / 180
   heatmap <- ComplexHeatmap::Heatmap(
     matrix_data, name = "Expression", col = palette,
     cluster_rows = if (show_rows) tree else FALSE,
@@ -376,15 +486,15 @@
     show_column_names = style$show_sample_labels, column_names_rot = style$column_rotation,
     na_col = style$na_color, rect_gp = grid::gpar(col = style$cell_border, lwd = style$cell_border_width),
     use_raster = style$heatmap_raster, left_annotation = left_ha, top_annotation = top_ha,
-    row_names_max_width = if (all(c("term_id", "description") %in% names(extras$statistics))) {
-      ComplexHeatmap::max_text_width(row_labels,
-        gp = grid::gpar(fontsize = style$row_font_size, fontfamily = style$font_family)) + grid::unit(2, "mm")
-    } else grid::unit(6, "cm"),
+    row_names_max_width = grid::unit(2, "mm") + ComplexHeatmap::max_text_width(row_labels,
+      gp = grid::gpar(fontsize = style$row_font_size, fontfamily = style$font_family)),
+    column_names_max_height = grid::unit(style$column_font_size, "points") +
+      column_label_width * abs(sin(rotation)) + grid::unit(2, "mm"),
     row_names_gp = grid::gpar(fontsize = style$row_font_size, fontfamily = style$font_family, col = row_colors),
-    column_names_gp = grid::gpar(fontsize = style$column_font_size, fontfamily = style$font_family),
+    column_names_gp = column_font,
     show_heatmap_legend = FALSE
   )
-  list(plot = heatmap, legends = legends)
+  list(plot = heatmap, legends = legends, column_label_padding = .heatmap_column_label_padding(column_label_width, style))
 }
 
 # 为分类注释使用用户颜色，缺失类别按固定莫兰迪色板确定性补色。
@@ -601,12 +711,22 @@ render_bundle <- function(bundle, style = list(), output_dir = ".") {
   plot <- switch(
     bundle$type,
     pca = .plot_pca(bundle$data, extras, style),
+    pls = .plot_pca(bundle$data, extras, style),
+    oplsda = .plot_pca(bundle$data, extras, style),
     volcano = .plot_volcano(bundle$data, extras, style),
     enrichment = .plot_enrichment(bundle$data, style, extras),
     gsea = .plot_gsea(bundle$data, extras, style),
     network = .plot_network(bundle$data, extras, style),
     stop(sprintf("暂不支持的 bundle$type：%s", bundle$type), call. = FALSE)
   )
+  if (bundle$type %in% c("pca", "pls", "oplsda")) {
+    path <- file.path(output_dir, "pca_projection_2d.csv")
+    projection <- attr(plot, "pca_projection_data")
+    if (!is.null(projection)) {
+      dir.create(output_dir, recursive = TRUE, showWarnings = FALSE)
+      write_table(projection, path)
+    } else if (file.exists(path)) unlink(path)
+  }
   .save_ggplot_bundle(plot, output_dir, style)
 }
 
@@ -631,20 +751,35 @@ render_bundle <- function(bundle, style = list(), output_dir = ".") {
   grDevices::adjustcolor(color, style$pca_region_alpha)
 }
 
-.legend_alignment <- function(style) unname(c(start = 0, center = .5, end = 1)[style$legend_align])
-
 .heatmap_color_legend <- function(title, colors, at = NULL) list(title = title, col_fun = colors, at = at)
 
 .heatmap_annotation_legends <- function(colors) {
   lapply(names(colors), function(name) list(title = name, colors = colors[[name]]))
 }
 
-.draw_heatmap_legends <- function(heatmap, legends, style, ...) {
+.heatmap_column_label_padding <- function(width, style) {
+  if (!style$show_sample_labels) return(NULL)
+  rotation <- style$column_rotation
+  extent <- width * abs(cos(rotation * pi / 180))
+  zero <- grid::unit(0, "mm")
+  # Rotated labels are anchored toward the visible edge of the first column.
+  left <- if (rotation < 0) zero else if (rotation == 0) extent / 2 else extent
+  right <- if (rotation > 0) zero else if (rotation == 0) extent / 2 else extent
+  grid::unit.c(zero, left, zero, right)
+}
+
+.draw_heatmap_legends <- function(heatmap, legends, style, ..., column_label_padding = NULL) {
   side <- style$legend_position
+  padding <- grid::unit(rep(style$plot_margin %||% 5, 4), "mm")
+  if (!is.null(column_label_padding)) padding <- padding + column_label_padding
   if (side == "none" || !length(legends))
     return(ComplexHeatmap::draw(heatmap, show_heatmap_legend = FALSE, show_annotation_legend = FALSE,
-      background = style$background, ...))
+      background = style$background, padding = padding, ...))
   horizontal <- side %in% c("top", "bottom")
+  direction <- .legend_direction(style)
+  dir_horizontal <- direction == "horizontal"
+  ncol_val <- as.integer(style$legend_ncol %||% 0L)
+  key_sp <- style$legend_key_spacing %||% 1.5
   dimensions <- c(style$width, style$height) * 25.4
   make <- function(scale) {
     key <- style$legend_key_size * scale
@@ -653,19 +788,21 @@ render_bundle <- function(bundle, style = list(), output_dir = ".") {
     guides <- lapply(legends, function(item) {
       args <- list(title = item$title, labels_gp = label_gp, title_gp = title_gp)
       if (!is.null(item$col_fun)) {
-        args <- c(args, list(col_fun = item$col_fun,
-          direction = if (horizontal) "horizontal" else "vertical"))
+        args <- c(args, list(col_fun = item$col_fun, direction = direction))
         if (!is.null(item$at)) args$at <- item$at
-        args[[if (horizontal) "legend_width" else "legend_height"]] <- grid::unit(max(key * 6, style$legend_text_size * scale * 2.1), "mm")
-        args[[if (horizontal) "grid_height" else "grid_width"]] <- grid::unit(key * .7, "mm")
+        args[[if (dir_horizontal) "legend_width" else "legend_height"]] <- grid::unit(max(key * 6, style$legend_text_size * scale * 2.1), "mm")
+        args[[if (dir_horizontal) "grid_height" else "grid_width"]] <- grid::unit(key * .7, "mm")
       } else {
+        auto_ncol <- if (dir_horizontal) min(4L, length(item$colors)) else 1L
         args <- c(args, list(labels = names(item$colors), legend_gp = grid::gpar(fill = unname(item$colors)),
           grid_width = grid::unit(key, "mm"), grid_height = grid::unit(key, "mm"),
-          ncol = if (horizontal) min(4L, length(item$colors)) else 1L))
+          gap = grid::unit(key_sp * scale, "mm"),
+          ncol = if (ncol_val > 0L) min(ncol_val, length(item$colors)) else auto_ncol))
       }
       do.call(ComplexHeatmap::Legend, args)
     })
-    do.call(ComplexHeatmap::packLegend, c(guides, list(direction = if (horizontal) "horizontal" else "vertical",
+    do.call(ComplexHeatmap::packLegend, c(guides, list(direction = direction,
+      gap = grid::unit(max(2, key_sp * 2 * scale), "mm"),
       max_width = grid::unit(dimensions[1L] * .92, "mm"), max_height = grid::unit(dimensions[2L] * .92, "mm"))))
   }
   measure <- function(guides) c(grid::convertWidth(grid::grobWidth(guides@grob), "mm", valueOnly = TRUE),
@@ -681,7 +818,7 @@ render_bundle <- function(bundle, style = list(), output_dir = ".") {
     scale <- scale * factor * .95
   }
   axis <- if (horizontal) 2L else 1L
-  gap <- min(style$legend_gap + 4, dimensions[axis] * .12)
+  gap <- min(style$legend_gap + 4, dimensions[axis] * .25)
   space <- (size[axis] + gap) / dimensions[axis]
   if (space > .65) stop("图例尺寸超过画布可用空间，请减小字号或扩大画布。")
   x <- if (side == "left") space else 0
@@ -689,7 +826,7 @@ render_bundle <- function(bundle, style = list(), output_dir = ".") {
   grid::pushViewport(grid::viewport(x = x, y = y, width = if (horizontal) 1 else 1-space,
     height = if (horizontal) 1-space else 1, just = c("left", "bottom"), clip = "on"))
   result <- tryCatch(ComplexHeatmap::draw(heatmap, newpage = FALSE, show_heatmap_legend = FALSE,
-    show_annotation_legend = FALSE, background = style$background, ...), finally = grid::upViewport())
+    show_annotation_legend = FALSE, background = style$background, padding = padding, ...), finally = grid::upViewport())
   align <- .legend_alignment(style)
   gx <- if (horizontal) .04 + .92 * align else if (side == "left") space / 2 else 1 - space / 2
   gy <- if (!horizontal) .96 - .92 * align else if (side == "bottom") space / 2 else 1 - space / 2
@@ -697,4 +834,101 @@ render_bundle <- function(bundle, style = list(), output_dir = ".") {
     just = if (horizontal) c(c("left", "center", "right")[match(align, c(0,.5,1))], "center")
       else c("center", c("top", "center", "bottom")[match(align, c(0,.5,1))]))
   result
+}
+
+# Single-cell plots share the workstation theme and export settings.
+tb_sc_plots <- function(bundle, style) {
+  d <- bundle$data
+  if (bundle$type == "sc_qc" && !is.null(bundle$extras$distribution)) {
+    metrics <- c(genes = "Detected genes", umi = "Library size (UMI)", mt_pct = "Mitochondrial (%)")
+    long <- do.call(rbind, lapply(names(metrics), function(key)
+      data.frame(metric = metrics[[key]], value = d[[key]], cohort = d$qc_cohort)))
+    qc <- ggplot2::ggplot(long, ggplot2::aes(cohort, value, fill = cohort)) +
+      ggplot2::geom_boxplot() + ggplot2::facet_wrap(~metric, scales = "free_y") +
+      ggplot2::scale_fill_manual(values = grDevices::colorRampPalette(style$palette)(length(unique(d$qc_cohort)))) +
+      ggplot2::labs(x = "Cohort", y = NULL, fill = "Cohort") + .plot_theme(style)
+    distribution <- bundle$extras$distribution
+    batches <- ggplot2::ggplot(distribution, ggplot2::aes(cohort, cells, fill = batch)) +
+      ggplot2::geom_col() +
+      ggplot2::scale_fill_manual(values = grDevices::colorRampPalette(style$palette)(nlevels(distribution$batch))) +
+      ggplot2::labs(x = "Cohort", y = "Cell count", fill = "Batch") + .plot_theme(style)
+    return(list(sc_qc_comparison = qc, sc_qc_batch_distribution = batches))
+  }
+  if (bundle$type == "sc_filter") {
+    metrics <- c(genes = "Detected genes", umi = "Library size (UMI)", mt_pct = "Mitochondrial (%)")
+    long <- do.call(rbind, lapply(names(metrics), function(key)
+      rbind(data.frame(metric = metrics[[key]], value = d[[key]], stage = "Before"),
+        data.frame(metric = metrics[[key]], value = d[[key]][d$retained], stage = "After"))))
+    long$stage <- factor(long$stage, levels = c("Before", "After"))
+    qc <- ggplot2::ggplot(long, ggplot2::aes(stage, value, fill = stage)) +
+      ggplot2::geom_boxplot() + ggplot2::facet_wrap(~metric, scales = "free_y") +
+      ggplot2::scale_fill_manual(values = grDevices::colorRampPalette(style$palette)(2L)) +
+      ggplot2::labs(x = NULL, y = NULL, fill = "Stage") + .plot_theme(style)
+    plots <- list(sc_filter_qc = qc)
+    scored <- d[is.finite(d$doublet_score), , drop = FALSE]
+    if (nrow(scored)) {
+      scored$call <- factor(ifelse(scored$doublet_flag, "Doublet", "Retained"), levels = c("Retained", "Doublet"))
+      plots$sc_filter_doublet_scores <- ggplot2::ggplot(scored, ggplot2::aes(call, doublet_score, fill = call)) +
+        ggplot2::geom_boxplot() + ggplot2::scale_x_discrete(drop = FALSE) +
+        ggplot2::scale_fill_manual(values = grDevices::colorRampPalette(style$palette)(2L), drop = FALSE) +
+        ggplot2::labs(x = NULL, y = "Doublet score", fill = NULL) + .plot_theme(style)
+    }
+    return(plots)
+  }
+  if (bundle$type == "sc_umap" && !is.null(bundle$extras$levels)) {
+    plots <- list()
+    method <- bundle$extras$method
+    for (level in names(bundle$extras$levels)) {
+      current <- bundle$extras$levels[[level]]
+      stem <- paste0("sc_umap_", level)
+      clusters <- sort(unique(current$cluster))
+      palette <- grDevices::colorRampPalette(style$palette)(length(clusters))
+      panel <- function(data) ggplot2::ggplot(data, ggplot2::aes(X, Y, color = cluster)) +
+        ggplot2::geom_point(size = style$point_size, alpha = style$point_alpha, shape = as.integer(style$point_shape)) +
+        ggplot2::scale_color_manual(values = palette, limits = clusters) +
+        ggplot2::coord_cartesian(xlim = range(current$X), ylim = range(current$Y)) +
+        ggplot2::labs(x = paste(method, 1), y = paste(method, 2), color = "Cluster", title = level) +
+        .plot_theme(style)
+      plots[[stem]] <- panel(current)
+      plots[[paste0(stem, "_by_group")]] <- panel(current) + ggplot2::facet_wrap(~split_group, drop = FALSE)
+      for (group in bundle$extras$groups$group) {
+        suffix <- bundle$extras$groups$file_suffix[match(group, bundle$extras$groups$group)]
+        subset <- current[current$split_group == group, , drop = FALSE]
+        plots[[paste0(stem, "_group_", suffix)]] <- panel(subset) +
+          ggplot2::labs(title = paste(level, "-", group), subtitle = paste("n =", nrow(subset)))
+      }
+      if (level == "L1" && "cell_type" %in% names(current)) {
+        plots$sc_umap_annotation <- ggplot2::ggplot(current, ggplot2::aes(X, Y, color = factor(cell_type))) +
+          ggplot2::geom_point(size = style$point_size, alpha = style$point_alpha, shape = as.integer(style$point_shape)) +
+          ggplot2::labs(color = "Cell type") + .plot_theme(style)
+      }
+    }
+    return(plots)
+  }
+  if (bundle$type == "sc_qc") {
+    long <- do.call(rbind, lapply(c("genes", "umi", "mt_pct"), function(metric)
+      rbind(data.frame(metric, value = d[[metric]], stage = "Before"),
+        data.frame(metric, value = d[[metric]][d$retained], stage = "After"))))
+    return(list(qc = ggplot2::ggplot(long, ggplot2::aes(stage, value, fill = stage)) +
+      ggplot2::geom_violin(trim = FALSE) + ggplot2::geom_boxplot(width = .15) +
+      ggplot2::facet_wrap(~metric, scales = "free_y") + .plot_theme(style)))
+  }
+  g <- ggplot2::ggplot(d, ggplot2::aes(X, Y))
+  if (bundle$type == "sc_trajectory") {
+    g <- g + ggplot2::geom_point(ggplot2::aes(color = pseudotime), size = style$point_size, alpha = style$point_alpha, shape = as.integer(style$point_shape)) +
+      ggplot2::scale_color_viridis_c() +
+      ggplot2::geom_segment(data = bundle$extras$links, ggplot2::aes(X,Y,xend=Xend,yend=Yend), inherit.aes = FALSE)
+  } else {
+    g <- g + ggplot2::geom_point(ggplot2::aes(color = factor(cluster)), size = style$point_size,
+      alpha = style$point_alpha, shape = as.integer(style$point_shape)) +
+      ggplot2::scale_color_manual(values = grDevices::colorRampPalette(style$palette)(length(unique(d$cluster)))) +
+      ggplot2::labs(color = "Cluster")
+  }
+  plots <- list(embedding = g + .plot_theme(style))
+  if (bundle$type == "sc_umap" && "cell_type" %in% names(d)) {
+    plots$annotation <- ggplot2::ggplot(d, ggplot2::aes(X, Y, color = factor(cell_type))) +
+      ggplot2::geom_point(size = style$point_size, alpha = style$point_alpha, shape = as.integer(style$point_shape)) +
+      ggplot2::labs(color = "Cell type") + .plot_theme(style)
+  }
+  plots
 }

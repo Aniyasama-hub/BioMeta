@@ -1,6 +1,6 @@
 ﻿function Find-BiometaR {
   param([string]$Root)
-  $rows = @(& (Join-Path $Root 'app/tools/find-runtimes.ps1') -Kind R | ConvertFrom-Json)
+  $rows = & (Join-Path $Root 'app/tools/find-runtimes.ps1') -Kind R | ConvertFrom-Json
   $valid = @()
   foreach ($row in $rows) {
     try {

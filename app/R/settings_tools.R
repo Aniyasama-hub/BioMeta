@@ -38,9 +38,11 @@ tb_find_runtimes <- function(kind, root, configured = "", discover = NULL) {
 tb_package_job <- function(root, mode, report, packages = character(), lib = "") {
   cfg <- tb_read_settings(root)
   r <- if (nzchar(cfg$rscript)) cfg$rscript else file.path(R.home("bin"), "Rscript.exe")
+  env <- tb_runtime_env()
+  env["LC_ALL"] <- "English_United States.utf8"
   processx::process$new(r, c("--vanilla", file.path(root, "tools", "package-manager.R"),
     mode, report, lib, packages), stdout = paste0(report, ".log"), stderr = "2>&1",
-    windows_hide_window = TRUE, cleanup = FALSE, env = tb_runtime_env())
+    windows_hide_window = TRUE, cleanup = FALSE, env = env)
 }
 
 # Compact presentation only: source dataset documents remain unchanged.

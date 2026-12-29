@@ -22,7 +22,8 @@ tb_pca_supplement <- function(bundle, spec, output, engine, style) {
   if (spec$params$labels) plot <- plot + ggrepel::geom_text_repel(
     data = head(loadings, 20), ggplot2::aes(label = gene_id), size = style$label_size, seed = 1)
   engine$.save_ggplot_bundle(plot, file.path(output, "pca_loadings"), style)
-  if (!"PC3" %in% names(bundle$data)) return(invisible(NULL))
+  if (!"PC3" %in% names(bundle$data) || !is.finite(bundle$extras$variance[3L]) ||
+      bundle$extras$variance[3L] <= 100 * .Machine$double.eps) return(invisible(NULL))
   engine$require_packages("scatterplot3d")
   tb_pca_3d(bundle$data, bundle$extras$variance, style, engine, file.path(output, "pca_3d"))
 }
@@ -50,11 +51,16 @@ tb_pca_3d <- function(data, variance, style, engine, output) {
   limits <- lapply(seq_along(axes), function(i) range(extent[, i], finite = TRUE))
   limits <- lapply(limits, function(x) if (diff(x) == 0) x + c(-.5, .5) else x)
   dir.create(output, showWarnings = FALSE)
+  marginals <- if (isTRUE(style$pca_marginal_3d)) lapply(seq_along(axes), function(i)
+    engine$.pca_projection_data(data, axes[i], style, limits[[i]])) else NULL
+  path <- file.path(output, "pca_projection_3d.csv")
+  if (!is.null(marginals)) engine$write_table(do.call(rbind, marginals), path)
+  else if (file.exists(path)) unlink(path)
   for (format in style$formats) {
     tb_open_device(file.path(output, paste0("figure.", format)), format,
       style$width, style$height, style$dpi, style$background)
     tryCatch({
-      legend <- tb_pca_legend_layout(labels, style)
+      legend <- tb_pca_legend_layout(labels, style, !is.null(marginals))
       draw <- scatterplot3d::scatterplot3d(data$PC1, data$PC2, data$PC3, type = "n", col.grid = "#D5DDE0", col.axis = "#627278",
         xlim = limits[[1L]], ylim = limits[[2L]], zlim = limits[[3L]],
         mar = c(4, 3, 1, 3) * min(1, style$width / 4, style$height / 4), angle = style$pca_3d_angle,
@@ -70,10 +76,35 @@ tb_pca_3d <- function(data, variance, style, engine, output) {
       }
       draw$points3d(as.matrix(data[axes]), col = grDevices::adjustcolor(colors[as.character(groups)], style$point_alpha),
         pch = as.integer(style$point_shape), cex = style$point_size / 2)
+      if (!is.null(marginals)) for (i in seq_along(axes))
+        tb_draw_pca_projection(marginals[[i]], data[[axes[i]]], groups, colors,
+          limits[[i]], sprintf("%s (%.1f%%)", axes[i], variance[i]), style)
       if (!is.null(legend)) legend(colors)
     }, finally = grDevices::dev.off())
   }
   invisible(NULL)
+}
+
+tb_draw_pca_projection <- function(table, values, groups, colors, limits, label, style) {
+  shrink <- min(1, style$width / 8, style$height / 6)
+  graphics::par(mar = c(3, 3, 1, .7) * shrink, family = style$font_family,
+    cex.axis = .7 * shrink, cex.lab = .8 * shrink, las = 1,
+    mgp = c(1.8, .5, 0) * shrink, tcl = -.25 * shrink)
+  height <- max(c(table$value, .01)) * 1.08
+  graphics::plot(NA, xlim = limits, ylim = c(0, height), xaxs = "i", yaxs = "i",
+    xlab = label, ylab = if (style$pca_marginal_type == "density") "Density" else "Count", bty = "l")
+  for (group in names(colors)) {
+    t <- table[table$condition == group & table$kind != "rug", , drop = FALSE]
+    color <- colors[[group]]
+    fill <- grDevices::adjustcolor(color, style$pca_marginal_alpha)
+    if (nrow(t)) {
+      if (style$pca_marginal_type == "histogram")
+        graphics::rect(t$lower, 0, t$upper, t$value, col = fill, border = color, lwd = .5)
+      else graphics::polygon(c(t$position[1L], t$position, tail(t$position, 1L)),
+        c(0, t$value, 0), col = fill, border = color, lwd = .8)
+    }
+    graphics::rug(values[as.character(groups) == group], col = color, ticksize = .035)
+  }
 }
 
 tb_pca_surface_projection <- function(region, project) {
@@ -126,36 +157,63 @@ tb_shade_pca_surface <- function(region, projection, color) {
 }
 
 
-tb_pca_legend_layout <- function(labels, style) {
+tb_pca_legend_layout <- function(labels, style, projection = FALSE) {
   side <- style$legend_position
-  if (side == "none") return(NULL)
+  panels <- cbind(rep(1L, 3L), 2:4)
+  relative <- c(1, style$pca_marginal_size)
+  if (side == "none") {
+    if (projection) graphics::layout(panels, widths = relative)
+    return(NULL)
+  }
   horizontal <- side %in% c("top", "bottom")
-  axis <- if (horizontal) style$width else style$height
+  direction <- if ((style$legend_direction %||% "auto") %in% c("horizontal", "vertical")) style$legend_direction
+    else if (horizontal) "horizontal" else "vertical"
+  ncol_val <- as.integer(style$legend_ncol %||% 0L)
+  key_sp <- style$legend_key_spacing %||% 1.5
+  axis <- if (horizontal) 2L else 1L
+  axis_len <- if (horizontal) style$width else style$height
   cross <- if (horizontal) style$height else style$width
   measure <- function(text, size) max(vapply(text, function(label) {
     grid::convertWidth(grid::grobWidth(grid::textGrob(label,
       gp = grid::gpar(fontfamily = style$font_family, fontsize = size))), "inches", valueOnly = TRUE)
   }, numeric(1)))
   size <- style$legend_text_size
-  gap <- min(style$legend_gap / 25.4, cross * .10)
+  gap <- min(style$legend_gap / 25.4, cross * .25)
   key <- style$legend_key_size / 25.4
-  span <- measure(labels, size) + key + .15
+  span <- measure(labels, size) + key + .15 + key_sp / 25.4
   if (horizontal) {
-    cols <- max(1L, min(length(labels), floor(axis * .95 / span)))
+    cols <- if (ncol_val > 0L) min(length(labels), ncol_val)
+      else if (direction == "vertical") 1L
+      else max(1L, min(length(labels), floor(axis_len * .95 / span)))
     rows <- ceiling(length(labels) / cols)
-    expected <- (rows + 1.5) * max(size / 72 * 1.45, key) + gap
+    expected <- (rows + 1.5) * max(size / 72 * 1.45, key + key_sp / 25.4) + gap
     space <- min(cross * .40, expected)
-    scale <- min(1, space / expected, axis * .95 / span)
+    scale <- min(1, space / expected, axis_len * .95 / (cols * span))
     graphics::layout(matrix(if (side == "top") c(2L, 1L) else c(1L, 2L), ncol = 1L),
       heights = if (side == "top") c(space, cross-space) else c(cross-space, space))
+    if (projection) {
+      matrix <- if (side == "top") rbind(c(5L, 5L), panels) else rbind(panels, c(5L, 5L))
+      heights <- c(rep((cross-space)/3, 3), space)
+      if (side == "top") heights <- c(space, head(heights, 3L))
+      graphics::layout(matrix, widths = relative, heights = heights)
+    }
   } else {
-    rows <- max(1L, floor((axis-.3) / max(size / 72 * 1.45, key)))
-    cols <- ceiling(length(labels) / rows)
+    rows <- if (ncol_val > 0L) ceiling(length(labels) / min(length(labels), ncol_val))
+      else if (direction == "horizontal") 1L
+      else max(1L, floor((axis_len - .3) / max(size / 72 * 1.45, key + key_sp / 25.4)))
+    cols <- if (ncol_val > 0L) min(length(labels), ncol_val)
+      else if (direction == "horizontal") length(labels)
+      else ceiling(length(labels) / rows)
     expected <- cols * span + gap
     space <- min(cross * .42, expected)
     scale <- min(1, space / expected)
     graphics::layout(matrix(if (side == "left") c(2L, 1L) else c(1L, 2L), nrow = 1L),
       widths = if (side == "left") c(space, cross-space) else c(cross-space, space))
+    if (projection) {
+      widths <- (cross-space) * relative / sum(relative)
+      matrix <- if (side == "left") cbind(rep(5L, 3L), panels) else cbind(panels, rep(5L, 3L))
+      graphics::layout(matrix, widths = if (side == "left") c(space, widths) else c(widths, space))
+    }
   }
   function(colors) {
     graphics::par(mar = rep(0, 4), family = style$font_family, ps = size, xaxs = "i", yaxs = "i")
@@ -165,7 +223,8 @@ tb_pca_legend_layout <- function(labels, style) {
       c(start = "top", center = "center", end = "bottom")
     graphics::legend(unname(position[style$legend_align]), legend = labels, col = colors,
       pch = as.integer(style$point_shape), cex = scale, pt.cex = scale * style$legend_key_size / 4,
-      ncol = cols, bty = "n", title = "Group", title.cex = scale * style$legend_title_size / size)
+      ncol = cols, bty = "n", title = "Group", title.cex = scale * style$legend_title_size / size,
+      x.intersp = 0.6 + key_sp / 5, y.intersp = 0.8 + key_sp / 4)
   }
 }
 
@@ -218,6 +277,7 @@ tb_render_legacy <- function(bundle, spec, output, engine, root) {
   heatmap_expression <- updated[[which(assignments)[1L]]]
   context <- bundle$context
   style <- spec$style
+  style$show_sample_labels <- isTRUE(style$show_sample_labels %||% spec$params$labels)
   if (style$heat_cell_height > 0) style$row_font_size <- min(style$row_font_size, style$heat_cell_height * 2.3)
   if (style$heat_cell_width > 0) style$column_font_size <- min(style$column_font_size, style$heat_cell_width * 2.3)
   context$wb_style <- style
@@ -229,13 +289,14 @@ tb_render_legacy <- function(bundle, spec, output, engine, root) {
     image_width = style$width, image_height = style$height, dpi = style$dpi,
     scale_limit = style$z_limit, heatmap_colors = colors, export_background = style$background,
     export_style = style, draw_heatmap_legends = engine$.draw_heatmap_legends,
+    column_label_padding = engine$.heatmap_column_label_padding,
     make_heatmap_color_legend = engine$.heatmap_color_legend, font_family = style$font_family,
     gene_font_size = style$row_font_size, row_font_size = style$row_font_size,
     sample_font_size = style$column_font_size, column_font_size = style$column_font_size,
     sample_name_rotation = style$column_rotation, column_name_rotation = style$column_rotation,
     show_gene_names = style$show_gene_names, gene_font_color = if (style$show_gene_names) "#222222" else "transparent",
     row_font_color = if (style$show_gene_names) "#222222" else "transparent",
-    show_sample_names = spec$params$labels, show_column_names = spec$params$labels,
+    show_sample_names = style$show_sample_labels, show_column_names = style$show_sample_labels,
     na_color = style$na_color, cell_border_color = style$cell_border, cell_border_width = style$cell_border_width,
     use_raster = style$heatmap_raster, use_raster_heatmap = style$heatmap_raster), envir = context)
   if (spec$tool == "custom_heatmap") {
@@ -244,7 +305,10 @@ tb_render_legacy <- function(bundle, spec, output, engine, root) {
       tb_open_device(path, fmt, image_width, image_height, dpi, export_background)
       on.exit(grDevices::dev.off(), add = TRUE)
       guides <- if (show_heatmap_legend) list(make_heatmap_color_legend(legend_title, col_fun)) else list()
+      width <- ComplexHeatmap::max_text_width(colnames(plot_mat), gp = grid::gpar(
+        fontsize = sample_font_size, fontfamily = font_family, fontface = sample_font_face))
       draw_heatmap_legends(ht, guides, export_style, column_title = plot_title,
+        column_label_padding = column_label_padding(width, export_style),
         column_title_gp = grid::gpar(fontfamily = font_family, fontsize = title_font_size,
           fontface = title_font_face, col = title_font_color))
     }
@@ -256,7 +320,9 @@ tb_render_legacy <- function(bundle, spec, output, engine, root) {
       tb_open_device(path, fmt, image_width, image_height, dpi, export_background)
       on.exit(grDevices::dev.off(), add = TRUE)
       guides <- if (show_heatmap_legend) list(make_heatmap_color_legend("Relative expression", col_fun)) else list()
-      draw_heatmap_legends(ht, guides, export_style)
+      width <- ComplexHeatmap::max_text_width(colnames(plot_mat), gp = grid::gpar(
+        fontsize = column_font_size, fontfamily = font_family, fontface = column_font_face))
+      draw_heatmap_legends(ht, guides, export_style, column_label_padding = column_label_padding(width, export_style))
     }
     environment(draw) <- context
     context$draw_file <- draw
@@ -299,7 +365,19 @@ tb_render_request <- function(bundle, spec, root, directory, engine = tb_engine(
     style$feature_color <- mid
     style$link_color <- high
   }
-  if (bundle$type == "enrichment_collection" || (bundle$type == "enrichment" && style$enrichment_kind == "both")) {
+  if (bundle$type == "wgcna") {
+    tb_render_network_plots(tb_wgcna_plots(bundle, style, engine), style, output, engine)
+  } else if (bundle$type == "sc_cellcomm") {
+    tb_render_network_plots(tb_cellcomm_plots(bundle, style, engine), style, output, engine)
+  } else if (bundle$type %in% tb_sc_tools) {
+    for (name in names(plots <- engine$tb_sc_plots(bundle, style))) {
+      if (startsWith(name, paste0(bundle$type, "_"))) {
+        engine$.save_ggplot_bundle(plots[[name]], output, style, stem = name)
+      } else {
+        engine$.save_ggplot_bundle(plots[[name]], file.path(output, name), style)
+      }
+    }
+  } else if (bundle$type == "enrichment_collection" || (bundle$type == "enrichment" && style$enrichment_kind == "both")) {
     plots <- if (bundle$type == "enrichment_collection") bundle$plots else list(enrichment = bundle)
     if (!is.null(bundle$index)) engine$write_table(bundle$index, file.path(output, "go_plot_categories.csv"))
     kinds <- if (style$enrichment_kind == "both") c("bar", "dot") else style$enrichment_kind
@@ -330,6 +408,8 @@ tb_render_request <- function(bundle, spec, root, directory, engine = tb_engine(
     engine$render_bundle(bundle, style, output)
     if (bundle$type == "network") tb_write_interactive_network(bundle, style, root, output)
     if (bundle$type == "pca") tb_pca_supplement(bundle, spec, output, engine, style)
+    if (bundle$type %in% c("pls", "oplsda"))
+      engine$tb_multivariate_supplement(bundle, spec, output, engine, style)
   }
 }
 

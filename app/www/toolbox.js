@@ -1,8 +1,16 @@
 document.addEventListener('click', function (event) {
+  if (event.target.closest('button:disabled, .btn.disabled, [aria-disabled="true"]')) {
+    return;
+  }
+  const reduceMotion = document.documentElement.dataset.motion === 'reduced' ||
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if (event.target.closest('#show_home')) {
+    window.scrollTo({ top: 0, behavior: reduceMotion ? 'auto' : 'smooth' });
+  }
   const tool = event.target.closest('[data-tool]');
   if (tool && window.Shiny) {
     Shiny.setInputValue('tool_id', tool.dataset.tool, { priority: 'event' });
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    window.scrollTo({ top: 0, behavior: reduceMotion ? 'auto' : 'smooth' });
   }
   const page = event.target.closest('[data-history-page]');
   if (page && window.Shiny) Shiny.setInputValue('history_page', Number(page.dataset.historyPage), {priority: 'event'});
@@ -14,97 +22,216 @@ document.addEventListener('click', function (event) {
   }
 });
 
-// One shared, local tooltip. Text is always inserted as textContent, never HTML.
+// Keep a single tooltip outside the panels so sticky and scrollable containers cannot clip it.
 (() => {
   const tip = document.createElement('div');
   tip.id = 'context-tooltip';
   tip.className = 'context-tooltip';
   tip.setAttribute('role', 'tooltip');
+  tip.setAttribute('data-no-translate', '');
   tip.hidden = true;
-  let active = null;
-  let timer = null;
+
+  const helpSelector = '[data-help]';
+  const controls = 'button, a[href], input, select, textarea, summary, [tabindex]';
+  let hovered = null;
+  let focused = null;
+  let current = null;
+  let showTimer;
+  let leaveTimer;
+  let tipBounds = null;
+
+  function describedBy(element) {
+    return (element.getAttribute('aria-describedby') || '').split(/\s+/).filter(Boolean);
+  }
 
   function hide() {
-    clearTimeout(timer);
-    if (active) {
-      const descriptions = (active.getAttribute('aria-describedby') || '')
-        .split(/\s+/).filter((id) => id && id !== tip.id);
-      if (descriptions.length) {
-        active.setAttribute('aria-describedby', descriptions.join(' '));
+    clearTimeout(showTimer);
+    tip.hidden = true;
+    tipBounds = null;
+    if (current?.ownsDescription) {
+      const subject = current.subject;
+      const remaining = describedBy(subject).filter((id) => id !== tip.id);
+      if (remaining.length) {
+        subject.setAttribute('aria-describedby', remaining.join(' '));
       } else {
-        active.removeAttribute('aria-describedby');
+        subject.removeAttribute('aria-describedby');
       }
     }
-    active = null;
-    tip.hidden = true;
+    current = null;
   }
 
-  function show(host, point) {
+  function cancelLeave() {
+    clearTimeout(leaveTimer);
+    leaveTimer = undefined;
+  }
+
+  function dismiss() {
+    cancelLeave();
+    hovered = null;
+    focused = null;
     hide();
-    if (!host || !host.dataset.help) return;
-    active = host;
-    timer = setTimeout(() => {
-      if (!host.isConnected) return hide();
-      tip.textContent = host.dataset.help;
-      tip.hidden = false;
-      const descriptions = (host.getAttribute('aria-describedby') || '').split(/\s+/).filter(Boolean);
-      host.setAttribute('aria-describedby', [...descriptions, tip.id].join(' '));
-      const rect = host.getBoundingClientRect();
-      const x = point ? point.x + 14 : rect.left;
-      const y = point ? point.y + 20 : rect.bottom + 8;
-      tip.style.left = Math.max(12, Math.min(x, innerWidth - tip.offsetWidth - 12)) + 'px';
-      tip.style.top = Math.max(12, Math.min(y, innerHeight - tip.offsetHeight - 12)) + 'px';
-    }, 160);
   }
 
-  function hydrate() {
-    if (active && !active.isConnected) hide();
-    document.querySelectorAll('.context-note:not([data-ready])').forEach(note => {
+  function place({ subject, point }) {
+    const margin = 12;
+    const gap = 10;
+    const rect = subject.getBoundingClientRect();
+    const x = point ? point.x + gap : rect.left;
+    const below = point ? point.y + gap : rect.bottom + gap;
+    const above = (point ? point.y : rect.top) - tip.offsetHeight - gap;
+    const y = below + tip.offsetHeight <= innerHeight - margin ? below : above;
+    tip.style.left = Math.max(margin, Math.min(x, innerWidth - tip.offsetWidth - margin)) + 'px';
+    tip.style.top = Math.max(margin, y) + 'px';
+    tipBounds = tip.getBoundingClientRect();
+  }
+
+  function refresh() {
+    const next = focused?.host === hovered?.host ? focused : hovered || focused;
+    if (next && current?.entry === next) return;
+    hide();
+    if (!next || document.documentElement.dataset.tooltip === 'off') return;
+
+    const { host, subject, point } = next;
+    current = { entry: next, subject, ownsDescription: false };
+    const show = () => {
+      if (!host.isConnected || !subject.getClientRects().length ||
+          host.querySelector('.selectize-input.dropdown-active')) {
+        hide();
+        return;
+      }
+      const translate = window.BiometaI18n?.translate ?? ((value) => value);
+      tip.textContent = host.dataset.help.split('\n\n').map(translate).join('\n\n');
+      tip.hidden = false;
+      const descriptions = describedBy(subject);
+      if (!descriptions.includes(tip.id)) {
+        subject.setAttribute('aria-describedby', [...descriptions, tip.id].join(' '));
+        current.ownsDescription = true;
+      }
+      place({ subject, point });
+    };
+    if (point) showTimer = setTimeout(show, 180);
+    else show();
+  }
+
+  function hydrate(root) {
+    if (root.nodeType !== Node.ELEMENT_NODE || !root.isConnected) return;
+    const elements = (selector) => {
+      const matches = [...root.querySelectorAll(selector)];
+      if (root.matches(selector)) matches.unshift(root);
+      return matches;
+    };
+    elements('.context-note:not([data-ready])').forEach((note) => {
       note.dataset.ready = 'true';
+      if (!note.dataset.note) return;
       let host = note.previousElementSibling;
       if (!host || host.classList.contains('context-note')) host = note.parentElement;
       if (host.classList.contains('shiny-html-output')) host = host.closest('.panel') || host;
-      // Put explanations on the relevant control, not in the document's reading flow.
-      const text = note.dataset.note;
-      host.dataset.help = [host.dataset.help, text].filter(Boolean).join('\n\n');
+      host.dataset.help = [host.dataset.help, note.dataset.note].filter(Boolean).join('\n\n');
+      prepare(host);
     });
-    document.querySelectorAll('[data-help]:not([data-help-ready])').forEach(host => {
-      host.dataset.helpReady = 'true';
-      if (!host.matches('button,a,input,summary,[tabindex]')) host.tabIndex = 0;
-      const heading = host.matches('h1,h3,summary,label') ? host :
-        host.querySelector('label.control-label,h3,summary');
-      if (heading && !heading.querySelector('.help-mark')) {
-        const mark = document.createElement('span');
-        mark.className = 'help-mark';
-        mark.textContent = '?';
-        mark.setAttribute('aria-hidden', 'true');
-        heading.append(mark);
-      }
-    });
+    elements(helpSelector).forEach(prepare);
+  }
+
+  function prepare(host) {
+    if (host.dataset.helpReady) return;
+    host.dataset.helpReady = 'true';
+    if (!host.matches(controls) && !host.querySelector(controls) && !host.closest(controls)) {
+      host.tabIndex = 0;
+    }
+    if (!host.matches('.control-help, .file-control')) return;
+    const label = host.querySelector('label.control-label');
+    if (!label) return;
+    const mark = document.createElement('span');
+    mark.className = 'help-mark context-mark';
+    mark.textContent = '?';
+    mark.setAttribute('aria-hidden', 'true');
+    label.append(mark);
   }
 
   document.addEventListener('DOMContentLoaded', () => {
     document.body.append(tip);
-    hydrate();
-    new MutationObserver(hydrate).observe(document.querySelector('.app-shell') || document.body, {childList:true, subtree:true});
+    hydrate(document.body);
+    new MutationObserver((changes) => {
+      if (current && !current.entry.host.isConnected) dismiss();
+      changes.forEach((change) => change.addedNodes.forEach(hydrate));
+    }).observe(document.body, { childList: true, subtree: true });
   });
-  document.addEventListener('mouseover', event => {
-    const host = event.target.closest('[data-help]');
-    if (host !== active) show(host, {x:event.clientX, y:event.clientY});
+
+  function leaveSoon() {
+    if (!hovered || leaveTimer !== undefined) return;
+    leaveTimer = setTimeout(() => {
+      leaveTimer = undefined;
+      hovered = null;
+      refresh();
+    }, 160);
+  }
+
+  function overTooltip({ clientX, clientY }) {
+    return tipBounds && clientX >= tipBounds.left && clientX <= tipBounds.right &&
+      clientY >= tipBounds.top && clientY <= tipBounds.bottom;
+  }
+
+  // Retain help under the pointer while letting clicks reach the actual control below it.
+  document.addEventListener('pointermove', (event) => {
+    if (event.pointerType === 'touch' || document.documentElement.dataset.tooltip === 'off') return;
+    if (overTooltip(event)) {
+      cancelLeave();
+      return;
+    }
+    const host = event.target.closest(helpSelector);
+    if (!host?.dataset.help) {
+      leaveSoon();
+      return;
+    }
+
+    cancelLeave();
+    if (host === hovered?.host) return;
+    hovered = { host, subject: host, point: { x: event.clientX, y: event.clientY } };
+    refresh();
+  }, { passive: true });
+  document.addEventListener('pointerout', (event) => {
+    if (!event.relatedTarget && event.pointerType !== 'touch') leaveSoon();
   });
-  document.addEventListener('mouseout', event => {
-    if (active && (!event.relatedTarget || !active.contains(event.relatedTarget))) hide();
+  document.addEventListener('focusin', (event) => {
+    cancelLeave();
+    hovered = null;
+    const subject = event.target;
+    const host = subject.closest(helpSelector) || subject.querySelector?.(':scope > [data-help]');
+    focused = host?.dataset.help ? { host, subject } : null;
+    refresh();
   });
-  document.addEventListener('focusin', event => show(event.target.closest('[data-help]')));
-  document.addEventListener('focusout', hide);
-  document.addEventListener('keydown', event => { if (event.key === 'Escape') hide(); });
-  document.addEventListener('scroll', hide, true);
-  window.addEventListener('resize', hide);
-  // Touch devices have no hover: tap a help mark; tap outside to dismiss.
-  document.addEventListener('pointerdown', event => {
-    if (event.pointerType !== 'touch') return;
-    const host = event.target.closest('.help-mark')?.closest('[data-help]');
-    if (host && host !== active) show(host); else hide();
+  document.addEventListener('focusout', () => {
+    focused = null;
+    refresh();
+  });
+  document.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape') return;
+    if (!tip.hidden && !document.querySelector('.selectize-input.dropdown-active')) {
+      event.preventDefault();
+      event.stopPropagation();
+    }
+    dismiss();
+  }, true);
+  document.addEventListener('scroll', dismiss, true);
+  window.addEventListener('resize', dismiss);
+  document.addEventListener('workbench:preferences', dismiss);
+
+  // The label mark also exposes help on touch without changing the input value.
+  document.addEventListener('pointerdown', (event) => {
+    if (event.pointerType !== 'touch') {
+      if (event.target.closest('.selectize-input')) dismiss();
+      return;
+    }
+    const host = event.target.closest('.context-mark')?.closest(helpSelector);
+    if (host && host !== hovered?.host) {
+      hovered = { host, subject: host };
+      refresh();
+    } else {
+      dismiss();
+    }
+  });
+  document.addEventListener('click', (event) => {
+    if (event.target.closest('.context-mark')) event.preventDefault();
   });
 })();
 (() => {
@@ -152,8 +279,10 @@ document.addEventListener('click', function (event) {
     if (!button) return;
     const panel = button.closest('.palette-tool');
     setColors(panel, button.dataset.colors.split(';'));
-    panel.querySelector('summary').textContent = button.querySelector('span').textContent;
+    const summary = panel.querySelector('summary');
+    summary.textContent = button.querySelector('span').textContent;
     button.closest('details').open = false;
+    summary.focus();
   });
   document.addEventListener('input', event => {
     const panel = event.target.closest('.palette-tool');
@@ -182,3 +311,12 @@ document.addEventListener('click', function (event) {
     new MutationObserver(initialize).observe(document.body, {childList:true, subtree:true});
   });
 })();
+
+// Reuse the bound Shiny run action from the workflow toolbar.
+document.addEventListener('click', (event) => {
+  const rerun = event.target.closest('[data-rerun-current]');
+  const run = document.getElementById('run_tool');
+  if (rerun && run && !run.disabled) {
+    run.click();
+  }
+});

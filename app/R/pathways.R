@@ -1,5 +1,12 @@
 # 本地基因集分析与 PPI 工作流；不联网获取注释或互作数据。
 
+.pathway_parallel <- function(workers = NULL) {
+  if (length(workers) != 1L || !is.numeric(workers) || !is.finite(workers) ||
+      workers != floor(workers) || workers < 2L || workers > 8L)
+    return(BiocParallel::SerialParam())
+  BiocParallel::SnowParam(workers = as.integer(workers), type = "SOCK", progressbar = FALSE)
+}
+
 # 检查当前启用模块需要的包，未启用模块不触发依赖检查。
 .require_pathway_packages <- function(packages) {
   missing <- packages[!vapply(packages, requireNamespace, logical(1), quietly = TRUE)]
@@ -180,7 +187,7 @@
     as.data.frame(fgsea::fgseaMultilevel(
       pathways = pathways, stats = stats,
       minSize = cfg$pathways$min_size, maxSize = cfg$pathways$max_size,
-      BPPARAM = BiocParallel::SerialParam()
+      BPPARAM = .pathway_parallel(cfg$pathways$parallel_workers)
     ))
   } else data.frame(
     pathway = character(), pval = numeric(), log2err = numeric(), ES = numeric(),
@@ -247,7 +254,7 @@
       expression, gene_sets, kcdf = "Gaussian",
       minSize = cfg$pathways$min_size, maxSize = cfg$pathways$max_size
     )
-    scores <- GSVA::gsva(params, BPPARAM = BiocParallel::SerialParam())
+    scores <- GSVA::gsva(params, BPPARAM = .pathway_parallel(cfg$pathways$parallel_workers))
   } else scores <- matrix(numeric(), nrow = 0L, ncol = ncol(expression), dimnames = list(character(), colnames(expression)))
   samples <- samples[match(colnames(vst), samples$sample_id), , drop = FALSE]
   samples$condition <- factor(samples$condition, levels = cfg$analysis$condition_levels)

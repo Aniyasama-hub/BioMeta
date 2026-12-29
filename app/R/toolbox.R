@@ -9,12 +9,13 @@ tb_pathway_sources <- function(tool) {
 toolbox_source <- Filter(Negate(is.null), lapply(sys.frames(), function(frame) frame$ofile))
 if (length(toolbox_source)) source(file.path(dirname(tail(toolbox_source, 1L)[[1L]]),
   "style_schema.R"), encoding = "UTF-8")
-if (length(toolbox_source)) for (module in c("interface_languages.R", "gene_mapping.R", "job_diagnostics.R", "pathway_options.R", "annotated_heatmap.R", "portable_export.R"))
+if (length(toolbox_source)) for (module in c("rust_bridge.R", "interface_languages.R", "gene_mapping.R", "job_diagnostics.R", "pathway_options.R", "annotated_heatmap.R", "portable_export.R", "network_analysis.R"))
   source(file.path(dirname(tail(toolbox_source, 1L)[[1L]]), module), encoding = "UTF-8")
 # 本地工具箱公共接口；加载本文件不会拟合模型、联网或生成科研图片。
 `%||%` <- function(x, y) if (is.null(x)) y else x
 if (!exists(".tb_jobs", inherits = FALSE)) .tb_jobs <- new.env(parent = emptyenv())
 
+tb_sc_tools <- c("sc_qc", "sc_filter", "sc_umap", "sc_trajectory")
 tb_general_tools <- c("sankey", "venn", "kmeans", "beeswarm", "radar")
 tb_general_titles <- c("桑基图", "韦恩图", "K-means 聚类图", "蜜蜂图", "雷达图")
 tb_general_help <- c("输入 source、target、value，展示两阶段流量。", "输入 set、item，统计两个或三个集合的交集。",
@@ -23,15 +24,17 @@ tb_general_help <- c("输入 source、target、value，展示两阶段流量。"
 
 tb_tool_catalog <- function() {
   tools <- data.frame(
-    id = c("pca", "deg", "volcano", "heatmap", "custom_heatmap", "manual_heatmap",
+    id = c("pca", "pls", "oplsda", "deg", "volcano", "heatmap", "custom_heatmap", "manual_heatmap",
            "go", "kegg", "gsea", "gsva", "network", "matrix_pca", "matrix_heatmap", "circos", "immune"),
-    title = c("RNA-seq 主成分分析", "差异表达分析", "差异表达火山图", "差异或高变基因表达热图",
+    title = c("PCA", "PLS", "OPLS-DA", "差异表达分析", "差异表达火山图", "差异或高变基因表达热图",
               "目标基因表达热图", "通路注释差异表达热图", "GO 富集分析", "KEGG 富集分析",
               "GSEA 富集曲线", "GSVA 通路评分", "蛋白质相互作用网络（PPI）", "数值矩阵主成分分析",
               "数值矩阵热图", "基因组环形图（Circos）", "免疫浸润评分"),
-    category = c(rep("表达与差异", 3), rep("热图与注释", 3), rep("通路与网络", 5), rep("通用绘图", 3), "通路与网络"),
+    category = c(rep("表达与差异", 5), rep("热图与注释", 3), rep("通路与网络", 5), rep("通用绘图", 3), "通路与网络"),
     description = c(
       "Count → VST → 高变基因 PCA；导出坐标与负荷。",
+      "Count → VST → PLS-DA 有监督判别；导出潜变量得分、VIP 与 R²/Q²。",
+      "Count → VST → OPLS-DA 正交判别；分离预测/正交成分并导出 S-plot 与 VIP。",
       "DESeq2 模型、完整结果及上调/下调筛选。",
       "由差异分析输出的完整结果表生成火山图。",
       "读取 VST 等处理后表达矩阵，可按差异结果或高变基因绘制。 ",
@@ -45,16 +48,35 @@ tb_tool_catalog <- function() {
       "已处理矩阵，首列为行 ID，数值列为样本；不拟合 DESeq2。",
       "已处理矩阵的变换、行标准化、距离与聚类。",
       "染色体长度、基因区域及区域连线的可复现圈图。", "使用本地免疫标志基因集对各样本计算 ssGSEA 分数。"),
-    kind = c(rep("rnaseq", 4), "legacy", "legacy", rep("pathway", 5), rep("matrix", 2), "genome", "matrix"),
+    kind = c(rep("rnaseq", 6), "legacy", "legacy", rep("pathway", 5), rep("matrix", 2), "genome", "matrix"),
     stringsAsFactors = FALSE
   )
-  rbind(tools, data.frame(id = "figure_layout", title = "科研图片排版", category = "通用绘图",
+  rbind(tools,
+    data.frame(id = c(tb_sc_tools, "sc_cellcomm"),
+      title = c("GSE 数据 QC（单队列 / 多队列）", "异常细胞剔除（双细胞与死细胞过滤）",
+        "多级 UMAP 降维", "拟时序轨迹分析", "细胞通讯分析"),
+      category = "单细胞组学",
+      description = c("按细胞与队列汇总单细胞质控指标。", "按质量阈值或 MAD 过滤低质量细胞，并可检测双细胞。",
+        "全局聚类和逐级亚群分析，导出分组图与计数表。", "细胞轨迹与基因趋势",
+        "通过配体和受体表达及置换检验估计细胞群间通讯。"), kind = "matrix"),
+    data.frame(id = "wgcna", title = "WGCNA 共表达网络分析", category = "通路与网络",
+      description = "识别共表达模块并计算模块与样本性状的相关性。", kind = "matrix"),
+    data.frame(id = "figure_layout", title = "科研图片排版", category = "通用绘图",
     description = "裁切外缘留白，按阅读顺序组合不同大小的面板，可在浏览器中微调。", kind = "image"),
     data.frame(id = tb_general_tools, title = tb_general_titles,
     category = "通用绘图", description = tb_general_help, kind = "matrix"))
 }
 
-tb_default_settings <- function(project_root) {
+tb_palette_style <- function(preset) {
+  if (!is.character(preset) || length(preset) != 1L || is.na(preset) || preset == "default")
+    return(NULL)
+  palette <- tb_palettes()[[preset]]
+  if (is.null(palette)) return(NULL)
+  palette$gradient <- paste(palette$colors %||% unlist(palette[c("low", "mid", "high")]), collapse = ";")
+  palette
+}
+
+tb_default_settings <- function(project_root, preferences = list()) {
   project_root <- normalizePath(project_root, winslash = "/", mustWork = TRUE)
   result <- list(
     inputs = c(list(
@@ -63,13 +85,24 @@ tb_default_settings <- function(project_root) {
       targets = "",
       annotation = "", volcano_targets = "", pathway_names = "",
       deg = "",
-      gmt = "", nodes = "", edges = "", matrix = "", chromosomes = "", features = "", links = ""), stats::setNames(rep(list(""), 12), tb_panel_fields(12))),
-    params = list(downstream_input = FALSE, panel_count = 4, panel_columns = 0, panel_trim = 3, immune_source = "auto",
+      gmt = "", nodes = "", edges = "", matrix = "", lr_table = "", chromosomes = "", features = "", links = ""), stats::setNames(rep(list(""), 12), tb_panel_fields(12))),
+    params = list(min_genes = 10, min_umi = 20, max_mt_pct = 20, max_genes = 0, sc_qc_method = "threshold",
+      sc_cohort_mode = "single", sc_doublet_method = "none", sc_doublet_rate = 0.05,
+      sc_norm_method = "LogNormalize", sc_batch_method = "none", sc_dimred_method = "UMAP",
+      sc_cluster_method = "Louvain", sc_n_pcs = 20, sc_resolution = 1, sc_n_neighbors = 15,
+      sc_umap_levels = 2, sc_level2_cluster = "", sc_level3_cluster = "",
+      sc_trajectory_method = "MST_Diffusion", sc_root_cluster = "",
+      wgcna_top_genes = 1000L, wgcna_network_type = "signed", wgcna_min_module_size = 20L,
+      cellcomm_expression_type = "auto", cellcomm_permutations = 100L, cellcomm_min_cells = 3L,
+      cellcomm_top_pairs = 20L, cellcomm_group_by = "auto",
+      downstream_input = FALSE, bulk_qc_pca = FALSE, panel_count = 4, panel_columns = 0, panel_trim = 3, immune_source = "auto",
       immune_terms = character(), species = "mouse", pathway_source = "auto", immune_min_genes = 5, sankey_gap = .1, kmeans_k = 3, kmeans_seed = 1,
       kmeans_scale = TRUE, beeswarm_log = FALSE, beeswarm_box = TRUE, radar_normalize = TRUE,
       control = "Control", treatment = "Treatment", group_mode = "pair", group_subset = character(), model_groups = character(), min_count = 10, min_samples = 3,
+      sc_deg_method = "wilcoxon", sc_deg_group_by = "auto",
       alpha = 0.05, ora_fdr = 0.05, padj = 0.05, log2fc = 1, pca_top = 500, pca_scale = FALSE,
-      heatmap_top = 50, heatmap_mode = "deg", heatmap_kind = "expression", row_scale = TRUE,
+      pls_ncomp = 2L, opls_ortho = 1L,
+      heatmap_top = 50, heatmap_mode = "deg", heatmap_input_mode = "standard", heatmap_filtered_deg = FALSE, heatmap_kind = "expression", row_scale = TRUE,
       target_text = "", target_pathways = "", target_pathway_input = "auto", annotation_input = "auto",
       ora_filter_mode = "auto", ora_p_column = "", ora_effect_column = "", ora_result_metric = "padj",
       go_output_scope = "both", kegg_maps = "displayed", annotation_mode = "manual", annotation_source = "go", annotation_terms = "", pathway_cluster = TRUE,
@@ -85,6 +118,17 @@ tb_default_settings <- function(project_root) {
                  down = "#7897B8", neutral = "#BEBBBA", z_limit = 2,
                  formats = c("png", "svg", "tiff", "pdf")))
   result$style <- utils::modifyList(result$style, tb_style_defaults())
+  parameter_names <- intersect(names(preferences), c("species", "padj", "log2fc", "heatmap_top",
+    "row_scale", "distance", "linkage", "parallel_workers", "direction", "fit_type",
+    "min_count", "min_samples", "pca_top", "pca_scale", "sc_norm_method", "sc_dimred_method",
+    "sc_cluster_method", "sc_doublet_method", "sc_trajectory_method", "sc_deg_method"))
+  result$params <- utils::modifyList(result$params, preferences[parameter_names])
+  style_names <- intersect(names(preferences), c("plot_theme", "font_family", "legend_position", "legend_direction"))
+  result$style <- utils::modifyList(result$style, preferences[style_names])
+  palette <- tb_palette_style(preferences$palette_preset)
+  if (!is.null(palette)) result$style <- utils::modifyList(result$style, palette)
+  result$style$dpi <- preferences$dpi %||% result$style$dpi
+  result$style$formats <- preferences$export_format %||% result$style$formats
   result
 }
 
@@ -93,7 +137,8 @@ tb_dependency_report <- function() {
                 "SummarizedExperiment", "ggplot2", "ggrepel", "scatterplot3d",
                 "ComplexHeatmap", "circlize", "svglite", "readxl", "clusterProfiler",
                 "org.Hs.eg.db", "org.Mm.eg.db", "GO.db", "AnnotationDbi", "fgsea", "BiocParallel",
-                "GSVA", "limma", "igraph", "patchwork", "ggbeeswarm", "magick", "png")
+                "GSVA", "limma", "igraph", "patchwork", "ggbeeswarm", "magick", "png",
+                "Matrix", "edgeR", "uwot", "Rtsne", "Seurat", "harmony", "slingshot", "monocle3")
   # 某些受限 Windows 会话可读取具体包却不能枚举整个库；按包读取 DESCRIPTION。
   version <- vapply(packages, function(package) {
     path <- find.package(package, quiet = TRUE)
@@ -102,6 +147,7 @@ tb_dependency_report <- function() {
                error = function(e) NA_character_)
   }, character(1))
   data.frame(package = packages, installed = !is.na(version), version = version,
+             required = !packages %in% c("Rtsne", "Seurat", "harmony", "slingshot", "monocle3"),
              role = c(rep("界面 / 知识 / 任务 / 输出", 7), rep("按所选分析功能加载", length(packages) - 7)),
              stringsAsFactors = FALSE)
 }
@@ -137,7 +183,7 @@ tb_error_text <- function(e, spec = NULL, fallback = "BW-S01") {
 
 tb_read_preview <- function(path, n = 200) tb_with_input(path, {
   if (!file.exists(path)) stop("文件不存在：", path)
-  separator <- if (tolower(tools::file_ext(path)) %in% c("tsv", "txt")) "\t" else ","
+  separator <- if (tolower(tools::file_ext(sub("(?i)[.]gz$", "", path, perl = TRUE))) %in% c("tsv", "txt")) "\t" else ","
   utils::read.table(path, header = TRUE, sep = separator, nrows = n,
                     check.names = FALSE, stringsAsFactors = FALSE,
                     quote = "\"", comment.char = "", fileEncoding = "UTF-8-BOM")
@@ -163,6 +209,7 @@ tb_normalize_spec <- function(spec, root) {
     spec$params$go_ontology <- c("BP", "CC", "MF")
   if (spec$tool %in% tb_pathway_tools && spec$params$pathway_source == "go")
     spec$params$go_ontology <- tb_go_ontologies(spec$params$go_ontology)
+  if (spec$tool %in% c("pls", "oplsda")) spec$inputs$matrix <- spec$inputs$deg <- ""
   if (spec$tool == "figure_layout") spec$style <- tb_figure_paper(spec$style)
   if (spec$tool == "immune") {
     source <- spec$params$immune_source
@@ -179,18 +226,43 @@ tb_annotation_inputs <- function(params) {
   if (identical(params$annotation_mode, "auto")) c("pathway_names", if (identical(params$annotation_source, "custom")) "gmt") else "annotation"
 }
 
+tb_heatmap_tools <- c("heatmap", "custom_heatmap", "manual_heatmap", "matrix_heatmap")
+
+tb_annotated_mode <- function(spec) spec$tool == "manual_heatmap" ||
+  (spec$tool == "heatmap" && identical(spec$params$heatmap_kind, "annotated"))
+
+tb_selected_matrix <- function(spec) spec$tool %in% tb_heatmap_tools &&
+  !tb_annotated_mode(spec) && !identical(spec$params$heatmap_input_mode, "standard")
+
+tb_file_extension <- function(path) {
+  compressed <- grepl("[.]gz$", path, ignore.case = TRUE)
+  extension <- tools::file_ext(sub("[.]gz$", "", path, ignore.case = TRUE))
+  ifelse(compressed, paste0(extension, ".gz"), extension)
+}
+
+tb_table_extensions <- ".csv,.tsv,.txt,.csv.gz,.tsv.gz,.txt.gz"
+
 tb_processed_tools <- c("heatmap", "custom_heatmap", "manual_heatmap", "go", "kegg", "gsea", "gsva")
 
 tb_use_processed <- function(spec) isTRUE(spec$params$downstream_input) || nzchar(spec$inputs$matrix %||% "") ||
   (spec$tool %in% c("go", "kegg", "gsea") && nzchar(spec$inputs$deg %||% ""))
 
 tb_active_inputs <- function(spec) {
+  if (spec$tool %in% tb_sc_tools) return(c("matrix", "groups"))
+  if (spec$tool == "deg" && isTRUE(spec$params$sc_workflow_deg)) return(c("counts", "groups"))
   if (spec$tool %in% tb_general_tools) return("matrix")
+  if (tb_annotated_mode(spec) && !identical(spec$params$heatmap_input_mode, "standard"))
+    return(c("matrix", "groups", "deg", tb_annotation_inputs(spec$params)))
+  if (tb_selected_matrix(spec)) return(c("matrix", if (isTRUE(spec$params$matrix_use_groups)) "groups",
+    if (spec$params$heatmap_input_mode == "targets") c("deg", "targets") else if (isTRUE(spec$params$heatmap_filtered_deg)) "deg"))
   switch(spec$tool,
+    pls =, oplsda = c("counts", "groups"),
     matrix_pca = c("matrix", if (isTRUE(spec$params$matrix_use_groups)) "groups"),
     matrix_heatmap = c("matrix", if (isTRUE(spec$params$matrix_use_groups)) "groups"),
     figure_layout = tb_panel_fields(spec$params$panel_count),
     immune = c("matrix", if (spec$params$immune_source == "custom") "gmt"),
+    wgcna = c("matrix", "groups"),
+    sc_cellcomm = c("matrix", "groups", "lr_table"),
     circos = c("chromosomes", "features", "links"),
     volcano = c(if (tb_use_processed(spec) || nzchar(spec$inputs$deg)) "deg" else c("counts", "groups"), "volcano_targets"),
     heatmap = c(if (tb_use_processed(spec)) c("matrix", "groups", if (spec$params$heatmap_mode == "deg" || spec$params$heatmap_kind == "annotated") "deg") else c("counts", "groups"),
@@ -208,12 +280,41 @@ tb_validate_inputs <- function(spec, root) {
   spec <- tb_normalize_spec(spec, root)
   needed <- tb_active_inputs(spec)
   needed <- setdiff(needed, c("volcano_targets", "pathway_names"))
+  if (spec$tool %in% c(tb_sc_tools, "wgcna") && !nzchar(spec$inputs$groups)) needed <- setdiff(needed, "groups")
+  if (spec$tool == "sc_cellcomm" && !nzchar(spec$inputs$lr_table)) needed <- setdiff(needed, "lr_table")
+  if (isTRUE(spec$params$sc_workflow_deg) &&
+      (!spec$params$sc_deg_method %in% c("wilcoxon", "pseudobulk") ||
+       !spec$params$sc_deg_group_by %in% c("auto", "condition", "group", "cohort", "cluster")))
+    stop("请选择有效的单细胞差异分析方法与比较分组列。")
   if (spec$tool == "circos") needed <- "chromosomes"
   if (spec$tool %in% tb_pathway_tools && spec$params$pathway_source != "custom") needed <- setdiff(needed, "gmt")
   if (spec$tool == "network" && spec$params$network_mode %in% c("deg", "results") &&
       isTRUE(spec$params$ppi_reference) && !nzchar(spec$inputs$edges)) needed <- setdiff(needed, "edges")
   species <- spec$params$species
   if (!species %in% unname(tb_species_choices)) stop("请选择人或小鼠。")
+  if (spec$tool %in% c("wgcna", "sc_cellcomm")) tb_validate_network_parameters(spec)
+  if (spec$tool %in% tb_sc_tools) {
+    p <- spec$params
+    numeric_fields <- c("min_genes", "min_umi", "max_mt_pct", "max_genes", "sc_doublet_rate",
+      "sc_n_pcs", "sc_resolution", "sc_n_neighbors", "sc_umap_levels")
+    for (key in numeric_fields)
+      if (length(p[[key]]) != 1L || !is.numeric(p[[key]]) || !is.finite(p[[key]]))
+        stop("无效的单细胞参数：", key)
+    integers <- unlist(p[c("min_genes", "max_genes", "sc_n_pcs", "sc_n_neighbors", "sc_umap_levels")])
+    if (any(integers != floor(integers)) || p$min_genes < 0 || p$min_umi < 0 || p$max_genes < 0 ||
+        (p$max_genes > 0 && p$max_genes < p$min_genes) || p$max_mt_pct < 0 || p$max_mt_pct > 100 ||
+        p$sc_doublet_rate < 0 || p$sc_doublet_rate >= 1 || !p$sc_umap_levels %in% 1:3 ||
+        p$sc_n_pcs < 2 || p$sc_n_neighbors < 2 || p$sc_resolution <= 0)
+      stop("单细胞参数超出允许范围。")
+    choices <- list(sc_cohort_mode = c("single", "multi"), sc_qc_method = c("threshold", "MAD"),
+      sc_doublet_method = c("none", "pANN_kNN", "scDblFinder"), sc_norm_method = c("LogNormalize", "edgeR_TMM", "SCTransform"),
+      sc_batch_method = c("none", "limma", "Harmony"), sc_dimred_method = c("UMAP", "tSNE", "PCA"),
+      sc_cluster_method = c("Louvain", "Leiden", "Walktrap"), sc_trajectory_method = c("MST_Diffusion", "Slingshot", "Monocle3"))
+    for (key in names(choices))
+      if (length(p[[key]]) != 1L || !p[[key]] %in% choices[[key]]) stop("无效的单细胞算法：", key)
+    for (key in c("sc_root_cluster", "sc_level2_cluster", "sc_level3_cluster"))
+      if (!is.character(p[[key]]) || length(p[[key]]) != 1L || is.na(p[[key]])) stop("无效的细胞群 ID：", key)
+  }
   if (spec$tool == "immune" && spec$params$immune_source == "custom" && !nzchar(trimws(spec$params$database_version))) stop("请填写免疫标志基因集来源与版本。")
   for (field in needed) {
     value <- spec$inputs[[field]]
@@ -247,7 +348,9 @@ tb_validate_inputs <- function(spec, root) {
         !any(c("to", "target", "target_id", "node2", "protein2") %in% header)) tb_fail("BW-I03", "Edge 表需有 from/to 或 source/target；请确认没有将节点表放入 Edge 上传位。", spec$inputs$edges)
   }
   p <- spec$params
-  heatmap <- spec$tool %in% c("heatmap", "custom_heatmap", "manual_heatmap", "matrix_heatmap", "manual_heatmap", "gsva")
+  heatmap <- spec$tool %in% c(tb_heatmap_tools, "gsva")
+  if (spec$tool %in% tb_heatmap_tools && !p$heatmap_input_mode %in% c("standard", "targets", "prefiltered"))
+    stop("请选择有效的热图数据选择方式。")
   model <- "counts" %in% needed && spec$tool != "custom_heatmap"
   if (model && (p$min_samples < 1 || p$min_count < 0 || p$alpha <= 0 || p$alpha > 1)) stop("模型 Count、样本数和 alpha 范围不合法。")
   if (spec$tool %in% c("deg", "volcano", "heatmap", "manual_heatmap", "go", "kegg") || (spec$tool == "network" && p$network_mode %in% c("deg", "results"))) {
@@ -271,7 +374,14 @@ tb_validate_inputs <- function(spec, root) {
   }
   if (heatmap && !p$column_cluster_mode %in% c("within", "global")) stop("无效的列聚类范围。")
   if (heatmap && p$linkage == "ward.D2" && p$distance != "euclidean") stop("Ward.D2 必须搭配欧氏距离。")
-  if (spec$tool %in% c("pca", "matrix_pca") && p$pca_top < 2) stop("PCA 至少需要两个特征。")
+  min_integer <- function(value, minimum) {
+    length(value) == 1L && is.numeric(value) && is.finite(value) &&
+      value >= minimum && value <= .Machine$integer.max && value == floor(value)
+  }
+  if (spec$tool %in% c("pca", "matrix_pca", "pls", "oplsda") && !min_integer(p$pca_top, 2L))
+    stop("特征数须为大于或等于 2 的整数。")
+  if (spec$tool == "pls" && !min_integer(p$pls_ncomp, 2L)) stop("PLS 成分数须为大于或等于 2 的整数。")
+  if (spec$tool == "oplsda" && !min_integer(p$opls_ortho, 1L)) stop("OPLS-DA 正交成分数须为正整数。")
   if (heatmap && p$heatmap_top < 1) stop("热图 Top N 至少为 1。")
   if (spec$tool %in% c("go", "kegg", "gsea", "gsva")) {
     if (p$min_set_size < 1 || p$max_set_size < p$min_set_size) stop("基因集大小范围不合法。")
@@ -353,7 +463,7 @@ tb_launch_job <- function(spec, root, redraw_from = NULL) {
   for (field in if (is.null(redraw_from)) names(spec$inputs) else character()) {
     source <- spec$inputs[[field]]
     if (nzchar(source) && file.exists(source)) {
-      target <- file.path(directory, "inputs", paste0(field, ".", tools::file_ext(source)))
+      target <- file.path(directory, "inputs", paste0(field, ".", tb_file_extension(source)))
       if (!file.copy(source, target)) stop("无法保存输入快照：", field)
       spec$inputs[[field]] <- normalizePath(target, winslash = "/")
     }
@@ -437,14 +547,20 @@ tb_write_reproduce <- function(spec, path, root, portable = identical(basename(p
 
 tb_output_name <- function(path, tool) {
   name <- basename(path)
-  stems <- c(pca = "pca", volcano = "volcano_map", heatmap = "heatmap",
+  stems <- c(pca = "pca", pls = "pls_scores", oplsda = "oplsda_scores",
+    volcano = "volcano_map", heatmap = "heatmap",
     custom_heatmap = "target_gene_heatmap", manual_heatmap = "annotated_heatmap",
     matrix_heatmap = "matrix_heatmap", matrix_pca = "matrix_pca", go = "go_enrichment",
     kegg = "kegg_enrichment", gsva = "gsva_heatmap", gsea = "gsea_enrichment",
     network = "ppi_network", immune = "immune_scores", figure_layout = "figure_layout")
   stem <- unname(stems[tool])
   if (is.na(stem)) stem <- tool
+  if (tool %in% tb_sc_tools && basename(dirname(path)) %in% c("qc","embedding","annotation","markers_dot","markers_heatmap")) stem <- paste(tool, basename(dirname(path)), sep="_")
   if (tool == "pca" && basename(dirname(path)) == "pca_loadings") stem <- "pca_loadings"
+  if (tool %in% c("pls", "oplsda")) {
+    panel <- basename(dirname(path))
+    if (panel == paste0(tool, "_vip") || (tool == "oplsda" && panel == "oplsda_splot")) stem <- panel
+  }
   if (tool == "volcano" && basename(dirname(path)) %in% c("horizontal", "vertical"))
     stem <- paste0("volcano_", basename(dirname(path)))
   if (tool == "gsea" && grepl("^gsea-[0-9]+$", basename(dirname(path))))
@@ -488,7 +604,7 @@ tb_export_target <- function(name, tool) {
   if (dirname(name) == ".") renamed else file.path(dirname(name), renamed)
 }
 
-tb_zip_results <- function(directory, file) {
+tb_zip_results <- function(directory, file, include_reproduce = TRUE) {
   if (!requireNamespace("zip", quietly = TRUE)) stop("下载结果包需要 zip 包。")
   if (tb_read_job(directory)$status != "completed") stop("只能打包成功完成的任务。")
   stage <- tempfile()
@@ -505,13 +621,16 @@ tb_zip_results <- function(directory, file) {
     dir.create(dirname(target), recursive = TRUE, showWarnings = FALSE)
     if (!file.copy(file.path(output, name), target)) stop("结果打包失败：", name)
   }
-  reproduction <- file.path(stage, "03_独立R脚本与输入")
-  dir.create(reproduction)
-  root <- dirname(dirname(dirname(dirname(directory))))
-  tb_write_reproduce(tb_job_request(directory), file.path(reproduction, "reproduce.R"), root, portable = TRUE)
+  folders <- c(main, extra)
+  if (isTRUE(include_reproduce)) {
+    reproduction <- "03_独立R脚本与输入"
+    root <- dirname(dirname(dirname(dirname(directory))))
+    tb_write_reproduce(tb_job_request(directory), file.path(stage, reproduction, "reproduce.R"), root, portable = TRUE)
+    folders <- c(folders, reproduction)
+  }
   extras <- file.path(directory, c("parameters.json", "job.log"))
   file.copy(extras[file.exists(extras)], file.path(stage, extra))
-  zip::zipr(file, c(main, extra, basename(reproduction)), root = stage, include_directories = TRUE)
+  zip::zipr(file, folders, root = stage, include_directories = TRUE)
   invisible(file)
 }
 
@@ -561,6 +680,7 @@ tb_read_groups <- function(path) {
     samples$sample_id <- ifelse(grepl("^[A-Za-z0-9]", samples$sample_id),
                                  samples$sample_id, paste0("S", samples$sample_id))
   }
+  if (!"condition" %in% names(samples) && "group" %in% names(samples)) samples$condition <- samples$group
   if (!all(c("sample_id", "condition") %in% names(samples))) {
     stop("分组表需含 Sample,Group，或 sample_id,condition。")
   }
@@ -577,17 +697,29 @@ tb_read_groups <- function(path) {
   samples
 }
 
-tb_joint_tool <- function(tool, params) tool %in% c("pca", "custom_heatmap") ||
+tb_sc_group_values <- function(meta, field = "auto") {
+  choices <- if (identical(field, "auto")) c("condition", "group", "cohort", "cluster") else field
+  for (name in intersect(choices, names(meta))) {
+    values <- trimws(as.character(meta[[name]]))
+    if (!anyNA(values) && all(nzchar(values)) && (!identical(field, "auto") || length(unique(values)) >= 2L))
+      return(values)
+  }
+  stop("细胞元数据需提供有效的比较分组。")
+}
+
+tb_joint_tool <- function(tool, params) tool %in% c("pca", "pls", "custom_heatmap") ||
   (tool == "heatmap" && identical(params$heatmap_mode, "variable"))
 
 tb_group_plan <- function(spec) {
   p <- spec$params
   mode <- p$group_mode
-  if (mode == "pair") return(NULL)
-  supported <- c("pca", "deg", "volcano", "heatmap", "custom_heatmap", "manual_heatmap", tb_pathway_tools, "network")
+  if (mode == "pair" || spec$tool %in% tb_sc_tools) return(NULL)
+  if (isTRUE(p$sc_workflow_deg)) stop("单细胞差异分析需要指定两组。")
+  supported <- c("pca", "pls", "oplsda", "deg", "volcano", "heatmap", "custom_heatmap",
+    "manual_heatmap", tb_pathway_tools, "network")
   if (!spec$tool %in% supported || (spec$tool == "network" && p$network_mode != "deg") ||
       (nzchar(spec$inputs$deg) && spec$tool != "gsva")) stop("此输入模式不支持按分组批量比较。")
-  if (spec$tool %in% c("pca", "custom_heatmap") && mode != "joint")
+  if (spec$tool %in% c("pca", "pls", "custom_heatmap") && mode != "joint")
     stop("此工具支持指定两组或多组联合展示。")
   if (mode == "joint" && !tb_joint_tool(spec$tool, p)) stop("此工具需要明确的比较方向，请选择对照比较或两两比较。")
   samples <- tb_with_input(spec$inputs$groups, tb_read_groups(spec$inputs$groups))

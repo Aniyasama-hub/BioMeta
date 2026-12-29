@@ -2,12 +2,12 @@ name: Publish BioMeta release
 on:
   workflow_dispatch:
   push:
-    paths:
-      - .github/workflows/release.yml
+    tags:
+      - 'v*'
 permissions:
   contents: write
 concurrency:
-  group: biometa-release-beta3
+  group: biometa-release-${{ github.ref_name }}
   cancel-in-progress: false
 jobs:
   publish:
@@ -15,26 +15,29 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       REPOSITORY: ${{ github.repository }}
+      COMMIT_SHA: ${{ github.sha }}
+      REF_NAME: ${{ github.ref_name }}
     steps:
-      - name: Build verified Beta.3 assets and publish release
+      - name: Build verified release assets and publish release
         shell: python
         run: |
           import hashlib, io, json, os, pathlib, urllib.request, urllib.error, zipfile
           repo = os.environ['REPOSITORY']
-          commit = '6a27f4cba2c63bd93cbffc364c515f265ca88707'
-          version = '0.2.0-beta.3'
-          tag = 'v' + version
+          commit = os.environ['COMMIT_SHA']
           api = 'https://api.github.com/repos/' + repo
-          headers = {'Authorization': 'Bearer ' + os.environ['GH_TOKEN'], 'Accept': 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28'}
+          headers = {
+              'Authorization': 'Bearer ' + os.environ['GH_TOKEN'],
+              'Accept': 'application/vnd.github+json',
+              'X-GitHub-Api-Version': '2022-11-28',
+          }
           def request(url, method='GET', data=None, content_type='application/json'):
               body = json.dumps(data).encode() if content_type == 'application/json' and data is not None else data
               req = urllib.request.Request(url, data=body, method=method, headers={**headers, 'Content-Type': content_type})
               with urllib.request.urlopen(req, timeout=600) as response:
                   return json.load(response)
           tree = request(api + '/git/trees/' + commit + '?recursive=1')
-          assert not tree.get('truncated')
+          assert not tree.get('truncated'), 'Git tree truncated'
           expected = {f['path']: f['sha'] for f in tree['tree'] if f['type'] == 'blob'}
-          assert len(expected) == 333
           with urllib.request.urlopen('https://codeload.github.com/' + repo + '/zip/' + commit, timeout=180) as response:
               source = zipfile.ZipFile(io.BytesIO(response.read()))
           prefix = source.namelist()[0].split('/')[0] + '/'
@@ -42,13 +45,17 @@ jobs:
           assert set(entries) == set(expected)
           for name, data in entries.items():
               assert hashlib.sha1(b'blob ' + str(len(data)).encode() + b'\0' + data).hexdigest() == expected[name], name
-              assert not any(p in {'tests', 'results', 'logs', '.agents'} for p in pathlib.PurePosixPath(name).parts)
-              assert not name.endswith(('.agent', '.lnk', '.log'))
-          assert json.loads(entries['shared/platform.json'])['version'] == version
-          archive = pathlib.Path('biometa-' + version + '.zip')
+              assert not any(p in {'tests', 'results', 'logs', '.agents', 'target', '.cargo-home'} for p in pathlib.PurePosixPath(name).parts), name
+              assert not name.endswith(('.agent', '.lnk', '.log')), name
+          version = json.loads(entries['shared/platform.json'])['version']
+          tag = os.environ['REF_NAME'] if os.environ['REF_NAME'].startswith('v') else ('v' + version)
+          notes_path = 'RELEASE_NOTES_v' + version + '.md'
+          notes = entries[notes_path].decode('utf-8') if notes_path in entries else f'BioMeta / BioMethod {tag}'
+          prerelease = '-' in version
+          archive = pathlib.Path(f'biometa-{version}.zip')
           with zipfile.ZipFile(archive, 'w', zipfile.ZIP_DEFLATED) as output:
               for name, data in sorted(entries.items()):
-                  output.writestr('biometa-' + version + '/' + name, data)
+                  output.writestr(f'biometa-{version}/{name}', data)
           checksum = archive.with_suffix('.sha256')
           checksum.write_text(hashlib.sha256(archive.read_bytes()).hexdigest() + '  ' + archive.name + '\n')
           try:
@@ -56,7 +63,14 @@ jobs:
           except urllib.error.HTTPError as error:
               if error.code != 404:
                   raise
-              release = request(api + '/releases', 'POST', {'tag_name': tag, 'target_commitish': commit, 'name': 'BioMeta / BioMethod ' + version, 'body': entries['RELEASE_NOTES_v' + version + '.md'].decode(), 'draft': True, 'prerelease': True})
+              release = request(api + '/releases', 'POST', {
+                  'tag_name': tag,
+                  'target_commitish': commit,
+                  'name': f'BioMeta / BioMethod {tag}',
+                  'body': notes,
+                  'draft': True,
+                  'prerelease': prerelease,
+              })
           assert release['tag_name'] == tag
           for path in (archive, checksum):
               payload = path.read_bytes()
@@ -70,5 +84,5 @@ jobs:
                   assert asset['size'] == len(payload)
                   if asset.get('digest'):
                       assert asset['digest'] == digest
-          release = request(api + '/releases/' + str(release['id']), 'PATCH', {'draft': False, 'prerelease': True})
+          release = request(api + '/releases/' + str(release['id']), 'PATCH', {'draft': False, 'prerelease': prerelease})
           print('Published verified release:', release['html_url'])

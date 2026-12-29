@@ -9,6 +9,7 @@ if (!file.exists(file.path(app_root, "R", "toolbox.R"))) {
 if (!requireNamespace("shiny", quietly = TRUE)) stop("缺少 shiny，请先安装界面依赖。")
 library(shiny)
 source(file.path(app_root, "R", "toolbox.R"), encoding = "UTF-8")
+source(file.path(app_root, "R", "multivariate.R"), encoding = "UTF-8")
 source(file.path(app_root, "R", "example_inputs.R"), encoding = "UTF-8")
 source(file.path(app_root, "R", "control_help.R"), encoding = "UTF-8")
 source(file.path(app_root, "R", "figure_layout.R"), encoding = "UTF-8")
@@ -16,6 +17,7 @@ source(file.path(app_root, "R", "immune.R"), encoding = "UTF-8")
 source(file.path(app_root, "R", "bulk_workflow.R"), encoding = "UTF-8")
 source(file.path(app_root, "R", "string_reference.R"), encoding = "UTF-8")
 source(file.path(app_root, "R", "workbench_settings.R"), encoding = "UTF-8")
+source(file.path(app_root, "R", "issue_reporter.R"), encoding = "UTF-8")
 source(file.path(app_root, "R", "settings_tools.R"), encoding = "UTF-8")
 source(file.path(app_root, "R", "settings_ui.R"), encoding = "UTF-8")
 project_root <- dirname(app_root)
@@ -32,49 +34,60 @@ catalog <- tb_tool_catalog()
 heatmap_modes <- c("目标基因表达" = "custom_heatmap", "通路注释与差异表达" = "manual_heatmap")
 heatmap_title <- "基因表达与通路注释热图"
 menu_catalog <- rbind(data.frame(id = "bulk", title = "Bulk RNA-seq 自动化分析", category = "分析流程",
-  description = "从原始 Count 到 PPI 和组图。逐步审核、调整并确认。", kind = "workflow"),
+  description = "从样本质控到差异、通路、热图与组图。", kind = "workflow"),
+  data.frame(id = "sc_workflow", title = "单细胞转录组", category = "分析流程",
+    description = "从队列质控和细胞过滤到差异、通路、网络与免疫浸润。", kind = "workflow"),
   catalog[catalog$id != "manual_heatmap", , drop = FALSE])
 target_entry <- menu_catalog$id == "custom_heatmap"
 menu_catalog$title[target_entry] <- heatmap_title
 menu_catalog$description[target_entry] <- "按目标基因列表绘图，或依据差异表达结果按通路分块展示。"
-defaults <- tb_default_settings(dirname(app_root))
+defaults <- tb_default_settings(project_root)
 `%or%` <- function(x, y) if (is.null(x) || !length(x)) y else x
 tool_help <- list(
-  bulk = "从计数矩阵出发完成样本检查、差异表达和下游分析。每一步都可以先检查输出，再继续下一步。 使用 DESeq2 和各下游模块的方法。检查分组、样本名和比较方向；流程会复用已确认的差异结果。",
-  pca = "把数千个基因的变化压缩成几个坐标，查看样本整体相似程度。 先变换原始计数以减少高低表达量带来的波动差异，再对高变基因做主成分分析。",
-  deg = "找出两个条件之间表达变化有统计支持的基因。 用 DESeq2 对原始整数计数建模，可纳入批次或协变量。正的对数倍数表示实验组表达更高。",
-  volcano = "在一张图上同时查看基因变化的方向、幅度与统计证据。 使用已完成的完整差异表，按设定阈值标记上调、下调和未达到阈值的基因。",
-  heatmap = "查看一批基因在各样本中的表达模式。 从逐样本表达矩阵选取差异或高变基因，可选择距离与聚类方法，也可按组内聚类。",
-  custom_heatmap = "只查看你关心的一组基因，适合展示标志基因或自选基因列表。 用基因 ID 或名称匹配归一化表达矩阵，再按绘图设置排序或聚类。",
-  manual_heatmap = "按目的通路分块展示基因表达。可从注释库自动查找，或上传 CSV / Excel 注释，匹配完整 DEG 与表达矩阵。同一基因可以出现在多个区块。",
-  go = "找出差异基因中经常出现的生物过程、细胞组分和分子功能。 将筛选出的基因与可映射的受检基因背景比较，做过度代表检验，并对多次检验校正。",
-  kegg = "找出差异基因较集中的代谢或信号通路。 按物种匹配 KEGG 或自建参考，用可映射的受检基因为背景做过度代表检验。",
-  gsea = "找出基因集的成员是否集中在完整排序的某一端。 对带方向的基因统计量排序，沿排序逐一累计基因集命中，并计算标准化富集分数和校正显著性。",
-  gsva = "为每个样本计算通路的相对评分，便于比较通路在样本之间的变化。 从逐样本归一化表达矩阵估计基因集评分，再用 limma 比较组间差异。",
-  network = "查看候选蛋白之间在参考库里已记录的互作。 输入节点和边可直接画图。用 Count 或 DEG 时，先确定候选基因，再从参考互作表抽取边。精细编辑可按网络指标筛选。",
-  matrix_pca = "对已经整理好的数值表寻找样本之间最大的差异。 直接对数值矩阵做主成分分析，可选标准化和分组表。使用原始计数时，应考虑 RNA-seq 专用 PCA。",
-  matrix_heatmap = "把一张连续数值表显示成色块，便于查看整体模式。 支持数值变换、逐行标准化和行列聚类。分组表可按需提供。",
-  circos = "在同一个圆形画布展示染色体、区域与跨区域连线。 根据染色体长度分配弧段，把区域和两端坐标映射到相应弧段。输入需统一坐标和长度单位。",
-  immune = "根据免疫相关基因的表达，为每个样本估计相对富集程度。 对公共或自建基因集进行单样本 GSEA。可用免疫细胞、免疫状态或疾病签名。",
-  figure_layout = "把多张科研图组合成符合论文阅读顺序的面板。 R 裁去外缘留白，按图的比例、纸张与行结构初排。浏览器编辑器可调整位置和面板编号。",
-  sankey = "用带状连线查看类别之间的流向与分布。 按来源和去向汇总数值，并以带宽表示流量。",
-  venn = "查看两个或三个集合分别有哪些成员，哪些成员重叠。 每个集合内先去重，再统计交集和独有成员。",
-  kmeans = "把数值特征相近的对象分成指定数量的组。 用 K-means 分配簇，可先标准化，再以 PCA 坐标展示对象。",
-  beeswarm = "同时查看各组单个样本值和它们的分布。 在不改变数值轴位置的前提下错开重叠点，可叠加箱线图。",
-  radar = "比较多个对象在一组数值指标上的整体轮廓。 每个指标是一条轴，可按该指标的范围归一化。"
+  bulk = "从原始计数开始，逐步完成差异和下游分析。",
+  sc_qc = "按细胞与队列汇总单细胞质控指标。",
+  sc_filter = "按质量阈值或 MAD 过滤低质量细胞，并可检测双细胞。",
+  sc_umap = "全局聚类和逐级亚群分析，导出分组图与计数表。",
+  sc_cellcomm = "通过配体和受体表达及置换检验估计细胞群间通讯。",
+  wgcna = "识别共表达模块并计算模块与样本性状的相关性。",
+  sc_trajectory = "细胞轨迹与基因趋势",
+  pca = "用高变基因比较样本整体相似程度。",
+  pls = "用已知分组提取判别潜变量，查看样本得分和基因的重要性。",
+  oplsda = "分离两组比较中的预测成分和正交成分，查看得分、S-Plot 和 VIP。",
+  deg = "用 DESeq2 比较实验组与对照组的表达。",
+  volcano = "用完整差异表展示变化方向、幅度与显著性。",
+  heatmap = "展示差异或高变基因在样本中的表达模式。",
+  custom_heatmap = "按指定基因 ID 或名称绘制表达热图。",
+  manual_heatmap = "按目的通路分块展示基因表达。",
+  go = "检验差异基因在哪些 GO 功能中富集。",
+  kegg = "检验差异基因在哪些 KEGG 通路中富集。",
+  gsea = "检验基因集在完整排序中的富集方向。",
+  gsva = "计算各样本的通路评分，再比较组间差异。",
+  network = "根据参考互作表绘制候选蛋白网络。",
+  matrix_pca = "对数值矩阵做 PCA，比较样本差异。",
+  matrix_heatmap = "用色块展示数值矩阵，可按行列聚类。",
+  circos = "在圆形画布展示染色体、区域及连线。",
+  immune = "用单样本 GSEA 计算免疫基因集评分。",
+  figure_layout = "将多张科研图排成论文面板。",
+  sankey = "用带宽表示类别之间的流量。",
+  venn = "比较两个或三个集合的交集和独有成员。",
+  kmeans = "用 K-means 将相近对象划分为指定组数。",
+  beeswarm = "展示各组单个样本值和分布。",
+  radar = "比较多个对象在各数值指标上的轮廓。"
 )
 input_meta <- list(
-  counts = c("原始计数矩阵", "每行一个基因，每列一个样本，首列填 gene_id；可加 gene_name。数值应为测序得到的原始非负整数，不能用已取对数的表达量代替。", ".csv,.tsv,.txt"),
-  groups = c("样本分组表", "每行对应一个样本，填写样本名称和分组。可用 Sample、Group 两列，或 sample_id、condition 两列。样本名称应与表达表的列名完全相同。", ".csv,.tsv,.txt"),
+  counts = c("原始计数矩阵", "每行一个基因，每列一个样本，首列填 gene_id；可加 gene_name。数值应为测序得到的原始非负整数，不能用已取对数的表达量代替。", tb_table_extensions),
+  groups = c("样本分组表", "每行对应一个样本，填写样本名称和分组。可用 Sample、Group 两列，或 sample_id、condition 两列。样本名称应与表达表的列名完全相同。", tb_table_extensions),
   targets = c("目标基因表", "GeneKey 列填写你希望查看的基因 ID 或名称，每行一个。可加 Use 列标记是否使用，填 FALSE 的行会跳过；输入前先核对表达表是否包含这些基因。", ".csv,.tsv,.txt"),
   annotation = c("手工通路注释", "CSV 四列：编号、基因名、通路名、是否纳入注释。编号填写 DEG 的稳定 gene_id，留空时按基因名匹配；同一基因可填写多条通路。也兼容旧 Excel GeneAnnotation。", ".csv,.tsv,.xlsx"),
   volcano_targets = c("目的基因表（可选）", "单列基因名称或 ID，也可在参数区每行输入一个。", ".csv,.tsv,.txt,.xlsx"),
   pathway_names = c("目的通路名称表（可选）", "单列或单行通路正式名称 / ID，也可在参数区每行输入一个。", ".csv,.tsv,.txt,.xlsx"),
   gmt = c("本地基因集", "GMT 是基因集文件。每一行依次写通路 ID、通路名称和属于该通路的基因，用制表符隔开；基因 ID 的格式要与分析数据一致。", ".gmt"),
+  lr_table = c("自定义配体–受体表（可选）", "每行一个配对，填写 ligand、receptor，可加 pathway。", tb_table_extensions),
   nodes = c("Node · 节点表", "节点表的每行表示一个基因或蛋白，需有唯一 ID。可额外提供显示名称、变化幅度或分组，这些信息会用于节点标签和颜色。", ".csv,.tsv,.txt"),
   edges = c("Edge · 连线表", "连线表每行表示一对互作。用 from、to 两列写两端节点 ID，也支持 source、target。score 可以填写参考库中的互作置信分数。", ".csv,.tsv,.txt"),
-  matrix = c("数值矩阵", "第一列放基因或指标名称，其余各列放样本数值。请把通路、说明等文字注释放在单独的表里；这里的数值通常已经做过归一化。", ".csv,.tsv,.txt"),
-  deg = c("已有差异结果（可选）", "上传已经计算完成的差异表达结果，保留所有受检基因。需要基因 ID、变化幅度和显著性等列；可以直接使用工作站输出的 deg_all.csv。", ".csv,.tsv,.txt"),
+  matrix = c("数值矩阵", "第一列放基因或指标名称，其余各列放样本数值。请把通路和说明放在单独的注释表里。", tb_table_extensions),
+  deg = c("已有差异结果（可选）", "上传已经计算完成的差异表达结果，保留所有受检基因。需要基因 ID、变化幅度和显著性等列；可以直接使用工作站输出的 deg_all.csv。", tb_table_extensions),
   chromosomes = c("染色体长度", "CSV / TSV，含表头 chr,length；长度单位 bp。", ".tsv,.txt,.csv"),
   features = c("区域特征（可选）", "CSV / TSV，含表头 chr,start,end,label；0 起点、半开区间。", ".tsv,.txt,.csv"),
   links = c("区间连线（可选）", "CSV / TSV，含表头 chr1,start1,end1,chr2,start2,end2。", ".tsv,.txt,.csv")
@@ -109,9 +122,8 @@ tb_palette_ui <- function(style) {
     div(class = "group-refresh", textInput("palette_name", "预设名称", value = ""),
       actionButton("save_palette", "保存当前配色", class = "small-button")))
 }
-section_title <- function(number, title, hint = NULL) {
-  div(class = "section-heading", span(class = "step-index", number),
-      div(h3(title, `data-help` = hint, tabindex = if (!is.null(hint)) "0")))
+section_title <- function(title, hint = NULL) {
+  div(class = "section-heading", h3(title, `data-help` = hint, tabindex = if (!is.null(hint)) "0"))
 }
 file_control <- function(name, value = NULL, meta = input_meta[[name]], uploaded = NULL, example_id, example_checked = FALSE) {
   div(class = "file-control", `data-help` = meta[2], textInput(paste0("path_", name), meta[1],
@@ -135,39 +147,40 @@ check <- function(name, label, default = FALSE) {
   tb_control_help(name, checkboxInput(name, label, defaults$params[[name]] %or% default))
 }
 
-workbench_ui <- function(project = "workstation") fluidPage(
+workbench_asset_href <- function(name) platform_asset_href(name, file.path(app_root, "www", name))
+
+workbench_ui <- function(project = "workstation") {
+  cfg <- tb_read_settings(app_root)
+  attributes <- list(theme = cfg$theme, motion = cfg$motion, density = cfg$density,
+    tooltip = cfg$tooltip, collapseAdvanced = tolower(as.character(cfg$collapse_advanced)))
+  fluidPage(
   lang = "zh-CN",
-  tags$head(platform_assets(project_root), tags$title("biometa · 生信分析工作站"), tags$script(src = "uploads.js", defer = "defer"), tags$script(src = "settings-actions.js", defer = "defer"),
-    tags$script(HTML(paste0("window.BiometaLanguage=", jsonlite::toJSON(tb_read_settings(app_root)$language, auto_unbox = TRUE), ";"))),
-    tags$script(src = "i18n.js", defer = "defer"), tags$link(rel = "stylesheet", href = "i18n.css"),
+  tags$head(platform_assets(project_root), tags$title("biometa"), tags$script(src = workbench_asset_href("uploads.js"), defer = "defer"), tags$script(src = workbench_asset_href("settings-actions.js"), defer = "defer"),
+    tags$script(HTML(paste0("window.BiometaLanguage=", jsonlite::toJSON(cfg$language, auto_unbox = TRUE), ";"))),
+    tags$script(src = workbench_asset_href("i18n.js"), defer = "defer"), tags$link(rel = "stylesheet", href = workbench_asset_href("i18n.css")),
     tags$meta(name = "viewport", content = "width=device-width, initial-scale=1"),
-    tags$link(rel = "stylesheet", href = "toolbox.css"),
-    tags$link(rel = "stylesheet", href = "studio.css"),
-    tags$link(rel = "stylesheet", href = "themes.css"),
-    tags$script(HTML(paste0("document.documentElement.dataset.theme=",
-      jsonlite::toJSON(tb_read_settings(app_root)$theme, auto_unbox = TRUE), ";"))),
-    tags$script(src = "workbench-ui.js", defer = "defer"),
-    tags$script(src = "toolbox.js", defer = "defer")),
+    tags$link(rel = "stylesheet", href = workbench_asset_href("toolbox.css")),
+    tags$link(rel = "stylesheet", href = workbench_asset_href("studio.css")),
+    tags$link(rel = "stylesheet", href = workbench_asset_href("themes.css")),
+    tags$script(HTML(paste0("Object.assign(document.documentElement.dataset,",
+      jsonlite::toJSON(attributes, auto_unbox = TRUE), ");"))),
+    tags$script(src = workbench_asset_href("workbench-ui.js"), defer = "defer"),
+    tags$script(src = workbench_asset_href("toolbox.js"), defer = "defer")),
   div(id = "workstation-host", class = "app-shell platform-view", hidden = if (project == "biomethod") "hidden",
     tags$aside(class = "sidebar",
       platform_switcher(project_root, "workstation"),
-      div(class = "sidebar-project", span(class = "live-dot"), "本地项目",
-          textOutput("project_name", inline = TRUE)),
-      textInput("tool_search", NULL, placeholder = "搜索工具 / PCA / 热图…"),
-      actionButton("show_home", "分析工具目录", class = "home-button"),
+      actionButton("show_home", "目录", class = "home-button"),
 
-      uiOutput("tool_navigation"),
-      div(class = "sidebar-bottom", `data-help` = "上传的数据、计算结果和任务记录都保存在本机。切换项目文件夹可指定自己的工作目录，下载结果包可另行保存当前任务。",
-          span("本地分析"))),
+      uiOutput("tool_navigation")),
     tags$main(class = "main-shell",
       div(class = "topbar", div(textOutput("breadcrumb_tool", inline = TRUE)),
         div(class = "topbar-right", span(class = "local-badge", `data-help` = "工作站只允许本机浏览器连接。分析和绘图由本机 R 执行；公共注释库首次使用时可能需要联网下载，输入数据和结果仍保存在本机。", tabindex = "0", "本机"),
             actionButton("refresh_history", "任务记录", class = "quiet-button"),
             actionButton("show_environment", "设置", class = "quiet-button"))),
-      uiOutput("workspace"),
-      div(class = "app-footer", "转录组分析工作站"))),
+      uiOutput("workspace"))),
   biomethod_shell(project_root, active = project == "biomethod")
-)
+  )
+}
 
 guide_heading <- function(title, key) {
   mapping <- jsonlite::read_json(file.path(project_root, "shared", "feature-map.json"))
@@ -191,8 +204,8 @@ ui <- function(request) {
   if (is.na(at)) return(platform_document(workbench_ui(if (startsWith(path, "/biomethod")) "biomethod" else "workstation")))
   end <- c(markers[-1L], length(content) + 1L)[at] - 1L
   body <- content[seq.int(markers[at] + 1L, end)]
-  fluidPage(lang = "zh-CN", tags$head(tags$title("功能与展示 · biometa"), tags$link(rel = "stylesheet", href = "toolbox.css"),
-      tags$link(rel = "stylesheet", href = "studio.css"), tags$link(rel = "stylesheet", href = "themes.css"),
+  fluidPage(lang = "zh-CN", tags$head(tags$title("功能与展示 · biometa"), tags$link(rel = "stylesheet", href = workbench_asset_href("toolbox.css")),
+      tags$link(rel = "stylesheet", href = workbench_asset_href("studio.css")), tags$link(rel = "stylesheet", href = workbench_asset_href("themes.css")),
       tags$script(HTML(paste0("document.documentElement.dataset.theme=",
         jsonlite::toJSON(tb_read_settings(app_root)$theme, auto_unbox = TRUE), ";")))),
     tags$main(class = "workspace guide-page",
@@ -201,6 +214,8 @@ ui <- function(request) {
 }
 
 server <- function(input, output, session) {
+  saved_project <- tb_read_settings(app_root)
+  defaults <- tb_default_settings(project_root, saved_project)
   selected <- reactiveVal("home")
   bulk <- reactiveVal(NULL)
   bulk_active <- reactiveVal(FALSE)
@@ -226,14 +241,20 @@ server <- function(input, output, session) {
       vapply(as.list(bulk_jobs), function(run) run$id, character(1))))
   }
   observe(sync_pins())
-  tb_settings_server(input, output, session, app_root, function() history_tick(history_tick() + 1L), function() project_settings_ui())
+  refresh_defaults <- function(keys) {
+    saved_project <<- tb_read_settings(app_root)
+    defaults <<- tb_default_settings(project_root, saved_project)
+  }
+  settings_actions <- tb_settings_server(input, output, session, app_root, function() history_tick(history_tick() + 1L),
+    function() project_settings_ui(), preferences_changed = refresh_defaults,
+    open_issue_report = function() open_issue_report())
   group_choices <- reactiveVal(unique(c(defaults$params$control, defaults$params$treatment)))
   groups_message <- reactiveVal("")
   upload_paths <- reactiveValues()
   path_cache <- reactiveValues()
   style_cache <- reactiveValues()
+  rendered_style <- NULL
   resource_paths <- character()
-  saved_project <- tb_read_settings(app_root)
   example_selection <- reactiveVal(saved_project$example_dataset %or% "synthetic")
   folder <- if (dir.exists(saved_project$project_folder)) saved_project$project_folder else dirname(app_root)
   project_folder <- reactiveVal(folder)
@@ -274,11 +295,13 @@ server <- function(input, output, session) {
     }, error = function(e) showNotification(conditionMessage(e), type = "error"))
   })
   project_settings_ui <- function() tagList(
-    tags$p(id = "project-folder-display", project_folder()),
-    actionButton("project_browse", "浏览选择工作文件夹", class = "secondary-button"),
-    checkboxInput("project_scan", "自动选取原始数据", project_auto()),
-    p("仅匹配当前目录中名称明确且唯一的 Count、分组和注释文件。"),
-    actionButton("save_project", "应用工作空间", class = "secondary-button"))
+    div(class = "settings-folder-row", tags$output(id = "project-folder-display", `aria-live` = "polite", project_folder()),
+      actionButton("project_browse", "浏览选择工作文件夹", class = "secondary-button")),
+    div(class = "control-help", `data-help` = "匹配工作文件夹中名称明确且唯一的 Count、分组和注释文件。",
+      checkboxInput("project_scan", "自动选取原始数据", project_auto())),
+    div(class = "control-help", `data-help` = "新工具与流程的初始物种。示例数据使用各自的物种。",
+      selectInput("settings_species", "默认物种", tb_species_choices, selected = defaults$params$species)),
+    actionButton("save_project", "应用工作空间", class = "primary-button"))
   project_pending <- reactiveVal(NULL)
   observeEvent(input$project_browse, tryCatch({
     path <- tb_pick_local(app_root, "folder")
@@ -297,11 +320,13 @@ server <- function(input, output, session) {
     settings <- tb_read_settings(app_root)
     settings$project_folder <- path
     settings$project_auto <- isTRUE(input$project_scan)
+    if (isTRUE(input$settings_species %in% unname(tb_species_choices))) settings$species <- input$settings_species
     saved <- tryCatch({ tb_save_settings(app_root, settings); TRUE }, error = function(e) {
       showNotification(conditionMessage(e), type = "error")
       FALSE
     })
     if (!saved) return()
+    refresh_defaults("species")
     old <- auto_paths()
     found <- if (isTRUE(input$project_scan)) tb_project_inputs(path) else character()
     for (name in union(names(old), names(found))) {
@@ -326,25 +351,31 @@ server <- function(input, output, session) {
 
   choose_tool <- function(id) {
     previous <- isolate(selected())
-    if (previous %in% catalog$id) {
-      fields <- names(do.call(c, unname(tb_style_schema(previous))))
+    if (identical(rendered_style$tool, previous) && !rendered_style$workflow) {
       saved <- list()
-      for (field in c(fields, "formats", "gradient")) {
+      for (field in names(rendered_style$defaults)) {
         value <- isolate(input[[paste0("style_", field)]])
-        if (!is.null(value)) saved[[field]] <- value
+        if (!is.null(value) && !isTRUE(all.equal(value, rendered_style$defaults[[field]], check.attributes = FALSE)))
+          saved[[field]] <- value
       }
       style_cache[[previous]] <- saved
     }
+    if (!identical(previous, id)) rendered_style <<- NULL
     if (!identical(previous, id)) view_id(NULL)
     selected(id)
   }
   observeEvent(input$show_home, { bulk_active(FALSE); choose_tool("home") })
   observeEvent(input$platform_home, { bulk_active(FALSE); choose_tool("home") })
-  observe({ session$sendCustomMessage("platform-feature", list(feature = selected())) })
+  observe({
+    session$sendCustomMessage("platform-feature", list(feature = selected(), runId = view_id()))
+  })
   observeEvent(input$tool_id, {
-    if (identical(input$tool_id, "bulk")) {
+    if (identical(input$tool_id, "sc_workflow")) {
       flow <- bulk()
-      if (is.null(flow)) choose_tool("bulk") else open_bulk_step(flow)
+      if (!is.null(flow) && identical(flow$kind, "sc_workflow")) open_bulk_step(flow) else {bulk_active(FALSE); choose_tool("sc_workflow")}
+    } else if (identical(input$tool_id, "bulk")) {
+      flow <- bulk()
+      if (is.null(flow) || identical(flow$kind, "sc_workflow")) {bulk_active(FALSE); choose_tool("bulk")} else open_bulk_step(flow)
     } else if (input$tool_id %in% catalog$id) {
       bulk_active(FALSE)
       choose_tool(input$tool_id)
@@ -356,7 +387,7 @@ server <- function(input, output, session) {
     observeEvent(input[[paste0("upload_", key)]], {
       uploaded <- input[[paste0("upload_", key)]]
       req(uploaded)
-      extension <- paste0(".", tolower(tools::file_ext(uploaded$name)))
+      extension <- paste0(".", tolower(tb_file_extension(uploaded$name)))
       if (nrow(uploaded) != 1L || uploaded$size > upload_limit ||
           !extension %in% strsplit(input_meta[[key]][3], ",", fixed = TRUE)[[1]]) {
         session$sendCustomMessage("upload-state", list(key = key, error = paste("[BW-I06]", uploaded$name, "文件类型或大小超出上传框标明的限制。")))
@@ -448,14 +479,20 @@ server <- function(input, output, session) {
     textOutput("active_example", inline = TRUE))
   active_fields <- function() {
     id <- selected()
+    if (id == "sc_workflow") return(c("matrix", "groups"))
     if (id == "bulk") return(c("counts", "groups", "gmt", "edges"))
     if (in_bulk_step() && id != "figure_layout") {
       spec <- tb_bulk_spec(bulk(), id, defaults)
       if (id == "network") spec$params$network_mode <- input$network_mode %or% spec$params$network_mode
-      for (key in c("heatmap_kind", "annotation_mode", "annotation_source"))
+      for (key in c("heatmap_kind", "annotation_mode", "annotation_source", "heatmap_input_mode", "heatmap_filtered_deg", "matrix_use_groups"))
         spec$params[[key]] <- input[[key]] %or% spec$params[[key]]
       fields <- tb_active_inputs(spec)
-      return(fields[!vapply(fields, function(key) key %in% c("counts", "groups") &&
+      linked <- c("counts", "groups", if (id %in% tb_sc_tools) "matrix")
+      if (identical(bulk()$kind, "sc_workflow")) {
+        linked <- union(linked, c("matrix", "deg"))
+        if (id == "custom_heatmap" && spec$params$heatmap_input_mode == "prefiltered") linked <- setdiff(linked, c("matrix", "deg", "groups"))
+      }
+      return(fields[!vapply(fields, function(key) key %in% linked &&
         nzchar(spec$inputs[[key]] %or% "") && file.exists(spec$inputs[[key]]), logical(1))])
     }
     if (id == "figure_layout") {
@@ -468,7 +505,7 @@ server <- function(input, output, session) {
     params$downstream_input <- id %in% c(tb_processed_tools, "volcano")
     params$network_mode <- input$network_mode %or% params$network_mode
     params$matrix_use_groups <- isTRUE(input$matrix_use_groups)
-    for (key in c("heatmap_kind", "annotation_mode", "annotation_source")) params[[key]] <- input[[key]] %or% params[[key]]
+    for (key in c("heatmap_kind", "annotation_mode", "annotation_source", "heatmap_input_mode", "heatmap_filtered_deg", "matrix_use_groups")) params[[key]] <- input[[key]] %or% params[[key]]
     # Keep optional GMT upload mounted when switching reference sources.
     if (id == "immune") params$immune_source <- "custom"
     group_mode <- input$group_mode %or% params$group_mode
@@ -489,16 +526,20 @@ server <- function(input, output, session) {
       return(example_path(name))
     }
     path <- input[[paste0("path_", name)]] %or% path_cache[[name]] %or% defaults$inputs[[name]] %or% ""
+    uploaded <- upload_paths[[name]]$path
+    if (!file.exists(path) && !is.null(uploaded) && identical(path_cache[[name]], uploaded)) path <- uploaded
     trimws(path)
   }
   refresh_groups <- function() {
     tryCatch({
-      path <- if (in_bulk_step() && nzchar(bulk()$inputs$groups %or% "")) bulk()$inputs$groups else read_input("groups")
+      sc_deg <- in_bulk_step() && identical(bulk()$kind, "sc_workflow") && selected() == "deg"
+      path <- if (in_bulk_step() && !"groups" %in% active_fields()) tb_bulk_spec(bulk(), selected(), defaults)$inputs$groups else read_input("groups")
       if (!file.exists(path)) stop("分组表不存在。")
-      groups <- tb_read_groups(path)
+      groups <- if (sc_deg) data.frame(condition = tb_sc_group_values(tb_read_preview(path, n = -1L),
+        input$sc_deg_group_by %or% "auto")) else tb_read_groups(path)
       choices <- unique(groups$condition)
       choices <- choices[!is.na(choices) & nzchar(choices)]
-      if (length(choices) < 2) stop("至少需要两个分组。")
+      if (length(choices) < 2 && selected() != "bulk" && !isTRUE(bulk()$single_group)) stop("至少需要两个分组。")
       group_choices(choices)
       subset <- intersect(isolate(input$group_subset) %or% character(), choices)
       updateSelectizeInput(session, "group_subset", choices = choices, selected = subset)
@@ -519,9 +560,16 @@ server <- function(input, output, session) {
     })
   }
   observeEvent(input$refresh_groups, refresh_groups())
+  observeEvent(input$sc_deg_group_by, {
+    if (in_bulk_step() && selected() == "deg" && identical(bulk()$kind, "sc_workflow")) refresh_groups()
+  }, ignoreInit = TRUE)
 
+  search_query <- reactiveVal("")
+  observeEvent(input$tool_search, {
+    search_query(input$tool_search %or% "")
+  }, ignoreNULL = TRUE)
   filtered_catalog <- reactive({
-    search <- tolower(trimws(input$tool_search %or% ""))
+    search <- tolower(trimws(search_query()))
     if (!nzchar(search)) return(menu_catalog)
     menu_catalog[grepl(search, tolower(paste(menu_catalog$title, menu_catalog$id,
       menu_catalog$category, menu_catalog$description)), fixed = TRUE), , drop = FALSE]
@@ -532,49 +580,50 @@ server <- function(input, output, session) {
       members <- tools[tools$category == category, , drop = FALSE]
       div(class = "nav-category", div(class = "category-label", category),
         lapply(seq_len(nrow(members)), function(i) {
-          tags$button(type = "button", class = paste("tool-nav", if ((bulk_active() && members$id[i] == "bulk") || (!bulk_active() && selected() == members$id[i]) ||
+          tags$button(type = "button", class = paste("tool-nav", if ((bulk_active() && members$id[i] == (bulk()$kind %or% "bulk")) || (!bulk_active() && selected() == members$id[i]) ||
             (members$id[i] == "custom_heatmap" && selected() == "manual_heatmap")) "active"),
-            `data-tool` = members$id[i], span(class = "nav-dot"), members$title[i])
+            `data-tool` = members$id[i], `data-help` = tool_help[[members$id[i]]] %or% members$description[i],
+            span(class = "nav-dot"), members$title[i])
         }))
     }))
   })
   output$breadcrumb_tool <- renderText({
-    if (selected() == "home") "工具总览" else if (selected() == "bulk" || bulk_active()) "Bulk RNA-seq 自动化分析" else if (selected() %in% heatmap_modes) heatmap_title else catalog$title[match(selected(), catalog$id)]
+    if (selected() == "sc_workflow" || (bulk_active() && identical(bulk()$kind, "sc_workflow"))) "单细胞转录组" else if (selected() == "home") "工具总览" else if (selected() == "bulk" || bulk_active()) "Bulk RNA-seq 自动化分析" else if (selected() %in% heatmap_modes) heatmap_title else catalog$title[match(selected(), catalog$id)]
   })
 
   output$workspace <- renderUI({
     if (selected() == "home") {
       return(div(class = "workspace home-workspace",
         div(class = "home-hero",
-          div(class = "hero-composition", div(h1("从表达变化，", tags$br(), span("走向机制理解。")),
-              p("转录组分析与科研绘图"),
-              tags$button(type = "button", class = "primary-button hero-start", `data-tool` = "bulk", "开始分析")),
-            div(class = "hero-art", `aria-hidden` = "true", div(class = "art-orbit orbit-one"), div(class = "art-orbit orbit-two"),
-                div(class = "art-axis"), span(class = "art-node n1"), span(class = "art-node n2"), span(class = "art-node n3"),
-                span(class = "art-node n4"), span(class = "art-caption", "EXPRESSION / PATHWAY / NETWORK")))),
-        div(class = "home-section-title", h2("分析工具目录"), span(paste(nrow(menu_catalog), "项 · 示例图形"))),
+          h1("分析工具目录"),
+          div(class = "home-hero-actions",
+            div(class = "home-search-box",
+              textInput("tool_search", NULL, value = isolate(search_query()), placeholder = "搜索工具 / PCA / PLS / 热图…")),
+            tags$button(type = "button", class = "primary-button hero-start", `data-tool` = "bulk",
+              `data-help` = tool_help$bulk, "开始分析"))),
         div(class = "catalog-filters", radioButtons("catalog_category", "分析分类",
           c("全部" = "all", unique(menu_catalog$category)), inline = TRUE)),
         uiOutput("tool_cards"),
         div(class = "history-section", div(class = "home-section-title", h2("最近任务")), uiOutput("history_list"))))
     }
+    if (selected() == "sc_workflow") return(sc_setup_ui())
     if (selected() == "bulk") return(bulk_setup_ui())
     tool <- catalog[match(selected(), catalog$id), , drop = FALSE]
     div(class = "workspace tool-workspace",
-      div(class = "tool-header", div(div(class = "eyebrow", tool$category),
-        guide_heading(if (selected() %in% heatmap_modes) heatmap_title else tool$title, selected()))),
+      div(class = "tool-header",
+        guide_heading(if (selected() %in% heatmap_modes) heatmap_title else tool$title, selected())),
       if (bulk_active()) uiOutput("bulk_progress"),
       uiOutput("analysis_steps"),
       div(class = "tool-layout",
         div(class = "configuration-column",
-          div(class = "panel",
-            if (selected() == "figure_layout") section_title("01", "图片输入", "先选择图片数量，再逐张上传或填写本机路径。可使用 PNG、JPEG 或 TIFF；每张图片对应一个面板，下方滑轨调整其相对大小。")
-            else section_title("01", "数据输入", "可以拖入文件、点击上传，或填写本机文件路径。勾选“示例数据”后，系统按菜单选定的数据集提供本页全部输入；文件格式和大小限制见上传区。"),
+          tags$details(class = "panel configuration-panel", open = NA, `data-panel-key` = paste0(selected(), ":input"),
+            if (selected() == "figure_layout") tags$summary("图片输入", `data-help` = "选择图片数量，再上传 PNG、JPEG 或 TIFF。")
+            else tags$summary("数据输入", `data-help` = "拖入文件、填写路径，或使用示例数据。"),
             if (selected() == "figure_layout") tagList(
               if (bulk_active()) checkboxInput("panel_auto_favorites", "按分析顺序自动填入标星图片，并调整图片数量", FALSE),
               num("panel_count", "图片数量", 4, 1, 12)),
-            if (!bulk_active() && selected() != "figure_layout") example_switch(),
-              if (selected() %in% heatmap_modes) div(class = "group-refresh",
+            if (!bulk_active() && !selected() %in% c("figure_layout", tb_sc_tools, "sc_cellcomm", "wgcna")) example_switch(),
+              if (selected() %in% heatmap_modes && !in_bulk_step()) div(class = "group-refresh",
                 lapply(names(heatmap_modes), function(label) {
                   mode <- heatmap_modes[[label]]
                   tags$button(type = "button", class = "small-button heatmap-mode",
@@ -582,24 +631,28 @@ server <- function(input, output, session) {
                     disabled = if (selected() == mode) "disabled", label)
                 })),
               uiOutput("input_controls")),
-          div(class = "panel", section_title("02", "分析参数", tool_help[[selected()]]),
+          tags$details(class = "panel configuration-panel", open = NA, `data-panel-key` = paste0(selected(), ":parameters"),
+              tags$summary("分析参数", `data-help` = tool_help[[selected()]]),
               uiOutput("parameter_controls")),
           if (selected() == "figure_layout") conditionalPanel("output.figure_ready === true",
-            div(class = "panel", section_title("03", "纸张、布局与导出", "选择纸张尺寸和横纵方向，再设置每行放几张图以及面板编号。预览会反映分栏变化；导出后也可进入独立编辑器微调位置。"), uiOutput("style_controls")))
-          else if (selected() != "deg") div(class = "panel", tags$details(tags$summary("图形样式与导出",
-              `data-help` = "调整样式后点击「仅重新绘图」复用当前结果。画布单位为英寸，DPI 仅影响位图。", tabindex = "0"),
+            tags$details(class = "panel configuration-panel", `data-panel-advanced` = "", `data-panel-key` = paste0(selected(), ":style"),
+              tags$summary("纸张、布局与导出", `data-help` = "选择纸张、方向、每行图数和面板编号。预览会反映分栏；导出后可进入编辑器微调。"), uiOutput("style_controls")))
+          else if (selected() != "deg") div(class = "panel", tags$details(`data-panel-advanced` = "", `data-panel-key` = paste0(selected(), ":style"), tags$summary("图形样式与导出",
+              `data-help` = "修改样式后可直接重绘，DPI 影响位图分辨率。"),
               div(class = "details-content", uiOutput("style_controls")))),
           div(class = "run-bar", actionButton("validate_inputs", "检查输入", class = "secondary-button"),
-              actionButton("run_tool", "运行当前工具", class = "primary-button")),
-          help_note("运行会执行分析。仅修改样式时，可从已完成结果重新绘图。")),
+              actionButton("run_tool", "运行当前工具", class = if (bulk_active()) "secondary-button" else "primary-button")),
+          help_note("修改样式后可直接重绘已有结果。")),
         div(class = "results-column", uiOutput("job_status"), uiOutput("mapping_quality"),
           div(class = "panel result-panel", div(class = "result-heading", h3("结果工作区"),
               uiOutput("result_badge")),
             uiOutput("comparison_picker"),
             tabsetPanel(id = "result_tab", type = "tabs",
+              selected = if ((isolate(visible_result())$status %or% "") %in% c("queued", "running", "failed")) "运行日志",
               tabPanel("图形预览", uiOutput("preview_panel")),
               if (selected() == "network") tabPanel("交互网络", uiOutput("interactive_network")),
-              tabPanel("数据表", uiOutput("data_selector"), tableOutput("data_preview")),
+              tabPanel(if (selected() == "sc_umap") "数据表 / Count 阅读框" else "数据表", value = "数据表",
+                uiOutput("data_selector"), tableOutput("data_preview")),
               tabPanel("运行日志", tags$pre(class = "job-log", textOutput("job_log"))),
               tabPanel("输出文件", uiOutput("file_list"))),
             uiOutput("redraw_action"), uiOutput("download_actions")))))
@@ -614,14 +667,25 @@ server <- function(input, output, session) {
       tags$button(type = "button", class = "tool-card", `data-tool` = tools$id[i], `data-help` = tool_help[[tools$id[i]]] %or% tools$description[i],
         if (file.exists(file.path(preview_root, preview))) tags$img(class = "tool-card-preview",
           src = paste0("catalog-previews/", preview), alt = "", loading = "lazy", `aria-hidden` = "true"),
-        span(class = "card-category", tools$category[i]),
-        h3(tools$title[i]), p(tools$description[i]), span(class = "card-link", "↗", `aria-hidden` = "true"))
+        h3(tools$title[i]), span(class = "card-link", "↗", `aria-hidden` = "true"))
     }))
   })
   output$input_controls <- renderUI({
-    req(selected() != "home")
-    pathway <- selected() %in% tb_pathway_tools
-    tagList(uiOutput("input_file_rows"), if (pathway) uiOutput("reference_detail"))
+    id <- selected()
+    req(id != "home")
+    # Keep source selectors mounted above the upload fields they change.
+    source_control <- if (id %in% c(tb_heatmap_tools, "network")) {
+      initial <- if (in_bulk_step()) isolate(tb_bulk_spec(bulk(), id, defaults)$params) else defaults$params
+      if (id == "network") selectInput("network_mode", "数据来源",
+        c("直接绘图 · Node + Edge" = "files", "生成 Node / Edge · 已有 DEG" = "results",
+          "生成 Node / Edge · 原始 Count + 分组" = "deg"), selected = initial$network_mode %or% "files")
+      else radioButtons("heatmap_input_mode", "热图数据选择方式",
+        c(if (id == "custom_heatmap" && in_bulk_step() && identical(bulk()$kind, "sc_workflow"))
+          c("使用上游 DEG 并手动选择目标基因" = "targets")
+          else c("工具默认选基因" = "standard", "上传完整 DEG 并选择富集／目标基因" = "targets"),
+          "直接上传筛选后要展示的矩阵／DEG" = "prefiltered"), selected = initial$heatmap_input_mode)
+    }
+    tagList(source_control, uiOutput("input_file_rows"), if (id %in% tb_pathway_tools) uiOutput("reference_detail"))
   })
   output$input_file_rows <- renderUI({
     req(selected() != "home")
@@ -638,24 +702,42 @@ server <- function(input, output, session) {
     immune <- selected() == "immune"
     staged <- if (in_bulk_step()) tb_bulk_spec(bulk(), selected(), defaults) else NULL
     panel_choices <- if (!is.null(staged) && selected() == "figure_layout") unlist(lapply(isolate(gallery()), `[[`, "path")) else character()
-    tagList(example_files, if (!is.null(staged) && selected() != "figure_layout") p(if (is.null(bulk()$approved$deg)) "沿用流程设置中的 Count、分组和比较方向。" else "读取已确认的 DEG 输出。"),
+    heatmap_mode <- if (selected() %in% tb_heatmap_tools) input$heatmap_input_mode %or% "standard" else "standard"
+    tagList(example_files,
+      if (!is.null(staged) && selected() != "figure_layout") div(class = "input-source",
+        if (identical(bulk()$kind, "sc_workflow")) "来源：流程输入与已确认的上游结果"
+        else if (is.null(bulk()$approved$deg)) "来源：流程输入" else "来源：已确认的 DEG 输出"),
       if (pathway) selectInput("pathway_source", "参考注释库", tb_pathway_sources(selected()),
         selected = staged$params$pathway_source %or% isolate(input$pathway_source)),
       if (immune) tagList(selectInput("immune_source", "基因集来源", tb_immune_sources,
         selected = isolate(input$immune_source) %or% "cell"), uiOutput("immune_presets")),
       lapply(fields, function(name) {
         meta <- if (selected() %in% tb_general_tools) c("绘图数据表", tool_help[[selected()]], input_meta[[name]][3]) else input_meta[[name]]
+        if (selected() %in% c(tb_sc_tools, "sc_workflow")) {
+          if (name == "matrix") meta[1:2] <- c("单细胞表达矩阵", "首列为基因 ID，其余列为细胞 ID 与原始计数。")
+          if (name == "groups") meta[1:2] <- c("细胞元数据（可选）", "首列为细胞 ID，可含 sample、batch、condition、cluster。")
+        }
+        if (selected() == "sc_cellcomm") {
+          if (name == "matrix") meta[1:2] <- c("单细胞表达矩阵", "首列为基因 ID，其余列为细胞表达量或原始计数。")
+          if (name == "groups") meta[1:2] <- c("细胞元数据", "首列为细胞 ID，需包含 cluster、group 或 condition。")
+        }
+        if (selected() == "wgcna" && name == "groups")
+          meta[1:2] <- c("样本性状表（可选）", "首列为样本 ID，其余列为分组或数值性状。")
         if (name == "deg") meta[1L:2L] <- if (selected() == "gsea")
           c("完整差异结果或排序表", "每行放一个基因，gene_id 列填写基因编号，stat 或 score 列填写带正负方向的排序分数。保留全部有效基因，不要只留下显著差异基因；分数的正方向应对应实验组更高。")
           else c("完整差异结果表 · deg_all.csv", "每行一个受检基因，保留基因 ID、表达变化幅度和显著性。可直接使用差异分析下载的完整结果表。")
         if (name == "matrix" && selected() %in% tb_processed_tools) meta[1L:2L] <-
           c("处理后表达矩阵 · vst.csv", "第一列放基因 ID，其余列放每个样本的处理后表达量。可以使用工作站差异分析输出的 vst.csv，列名要能与分组表对应。")
+        if (selected() %in% tb_heatmap_tools && heatmap_mode != "standard") {
+          if (name == "matrix") meta[1:2] <- c("数值矩阵", "首列为基因 ID，其余为样本数值；DEG 提供基因筛选或注释依据。")
+          if (name == "deg" && heatmap_mode == "prefiltered") meta[1:2] <- c("筛选后的 DEG", "只保留需要展示的基因，基因 ID 须在表达矩阵中。")
+        }
         if (name == "groups" && selected() %in% tb_processed_tools) meta[1L] <- "样本分组 · sample_mapping.csv"
         initial <- staged$inputs[[name]]
         if (selected() == "figure_layout") initial <- isolate(path_cache[[name]]) %or% initial
         control <- file_control(name, initial %or% isolate(path_cache[[name]]), meta, isolate(upload_paths[[name]]),
           NULL)
-        if (!in_bulk_step() && selected() != "figure_layout" && !name %in% c("volcano_targets", "pathway_names"))
+        if (!in_bulk_step() && !selected() %in% c("figure_layout", "sc_workflow", tb_sc_tools, "sc_cellcomm", "wgcna") && !name %in% c("volcano_targets", "pathway_names"))
           control <- conditionalPanel(sprintf("!input.%s", example_key()), control)
         if (selected() == "figure_layout") {
           key <- paste0("weight_", name)
@@ -718,29 +800,32 @@ server <- function(input, output, session) {
     info <- Filter(function(x) x$id == source, bm_annotation_inventory(project_root))[[1L]]
     local <- info$local[[species]]
     div(class = "reference-summary",
-      p(info$source), p(local$status, if (!is.null(local$terms)) paste(" · ", local$terms, "个通路 /", local$genes, "个基因")),
-      if (!is.null(local$retrieved)) p("缓存获取时间：", local$retrieved, "；", local$release),
-      tags$a(href = paste0("/biomethod/articles/", if (source == "reactome") "reactome" else "go-kegg"), "查看注释库来源、版本与使用说明"))
+      span(local$status, if (!is.null(local$terms)) paste(" · ", local$terms, "个通路 /", local$genes, "个基因")),
+      tags$a(href = paste0("/biomethod/articles/", if (source == "reactome") "reactome" else "go-kegg"),
+        `data-help` = paste(c(info$source, local$retrieved, local$release), collapse = " · "), "注释库详情"))
   })
 
   group_mode_ui <- function(tool, initial) {
-    choices <- group_choices()
-    joint <- tool %in% c("pca", "custom_heatmap", "heatmap")
-    modes <- c("指定两组" = "pair",
-      if (joint) c("多组联合展示" = "joint"),
-      if (!tool %in% c("pca", "custom_heatmap", "heatmap", "manual_heatmap")) c("各组分别对照基准组" = "reference", "所有组两两比较" = "all_pairs"))
-    current <- isolate(input$group_mode) %or% initial$group_mode
+    # refresh_groups updates the mounted selects without replacing the panel.
+    choices <- isolate(group_choices())
+    modes <- c(if (tool == "bulk") c("单组质控与 PCA" = "single"), "指定两组" = "pair",
+      if (tool %in% c("pca", "custom_heatmap", "heatmap")) c("多组联合展示" = "joint"),
+      if (tool == "pls") c("多组联合建模" = "joint"),
+      if (!isTRUE(initial$sc_workflow_deg) && !tool %in% c("pca", "pls", "custom_heatmap", "heatmap", "manual_heatmap"))
+        c("各组分别对照基准组" = "reference", "所有组两两比较" = "all_pairs"))
+    current <- if (in_bulk_step()) initial$group_mode else isolate(input$group_mode) %or% initial$group_mode
     if (!current %in% modes) current <- "pair"
     pick <- function(value, fallback) if (value %in% choices) value else fallback
-    control <- pick(isolate(input$control) %or% initial$control, choices[1L])
-    treatment <- pick(isolate(input$treatment) %or% initial$treatment, setdiff(choices, control)[1L])
+    sc_stage <- in_bulk_step() && identical(bulk()$kind, "sc_workflow")
+    control <- pick(if (sc_stage) initial$control else isolate(input$control) %or% initial$control, choices[1L])
+    treatment <- pick(if (sc_stage) initial$treatment else isolate(input$treatment) %or% initial$treatment, setdiff(choices, control)[1L])
     if (identical(control, treatment)) treatment <- setdiff(choices, control)[1L]
     tagList(selectInput("group_mode", "分组分析方式", modes, selected = current),
-      conditionalPanel("input.group_mode !== 'pair'",
+      conditionalPanel("input.group_mode !== 'pair' && input.group_mode !== 'single'",
         selectizeInput("group_subset", "纳入组别（留空使用全部）", choices, multiple = TRUE,
           selected = intersect(isolate(input$group_subset) %or% character(), choices))),
       div(class = "two-columns",
-        conditionalPanel("input.group_mode === 'pair' || input.group_mode === 'reference'",
+        conditionalPanel("input.group_mode === 'pair' || input.group_mode === 'reference' || input.group_mode === 'single'",
           selectInput("control", "对照组 · 分母", choices, selected = control)),
         conditionalPanel("input.group_mode === 'pair'",
           selectInput("treatment", "实验组 · 分子", choices, selected = treatment))))
@@ -776,10 +861,10 @@ server <- function(input, output, session) {
     catalog <- tb_library_catalog(app_root, source, species)
     pathway_lookup_target(if (annotation) "annotation_terms" else "target_pathways")
     showModal(modalDialog(title = "选择注释库中的目的通路", size = "l",
-      selectizeInput("pathway_library_selection", "搜索正式名称或稳定编号", choices = NULL, multiple = TRUE,
+      div(class = "control-help", `data-help` = "加入时保存稳定编号。也可在原输入框填写正式名称。",
+        selectizeInput("pathway_library_selection", "搜索正式名称或稳定编号", choices = NULL, multiple = TRUE,
         options = list(placeholder = "准备好目录后可输入名称或编号", maxOptions = 60, closeAfterSelect = TRUE,
-          onInitialize = I("function(){this.disable();}"), onLoad = I("function(){this.enable();}"))),
-      p("加入后保存稳定编号，避免名称相同或标题更新造成歧义；也可以在原输入框继续直接填写正式名称。"),
+          onInitialize = I("function(){this.disable();}"), onLoad = I("function(){this.enable();}")))),
       footer = tagList(modalButton("取消"), actionButton("pathway_library_add", "加入目的通路"))))
     session$onFlushed(function() updateSelectizeInput(session, "pathway_library_selection",
       choices = stats::setNames(catalog$term, paste(catalog$label, "·", catalog$term)), server = TRUE), once = TRUE)
@@ -807,25 +892,26 @@ server <- function(input, output, session) {
       numericInput(name, label, initial[[name]] %or% default, min = min, max = max, step = step))
     check <- function(name, label, default = FALSE) tb_control_help(name,
       checkboxInput(name, label, initial[[name]] %or% default))
-    network_files <- id == "network" && (input$network_mode %or% initial$network_mode %or% "files") == "files"
-    ppi_counts <- id == "network" && identical(input$network_mode, "deg")
-    needs_groups <- ppi_counts || id %in% c("pca", "deg", "heatmap", "custom_heatmap", "manual_heatmap", "gsva")
-    basic <- if (needs_groups && !matrix_tool && !network_files) tagList(
+    supervised <- id %in% c("pls", "oplsda")
+    counts_model <- id %in% c("network", "pca", "deg") || supervised
+    needs_groups <- counts_model || id %in% c("heatmap", "custom_heatmap", "manual_heatmap", "gsva")
+    basic <- if (needs_groups && !matrix_tool && !(id == "pca" && in_bulk_step() && isTRUE(bulk()$single_group))) tagList(
       group_mode_ui(id, initial),
       div(class = "group-refresh", actionButton("refresh_groups", "读取当前分组", class = "small-button"),
           textOutput("group_summary", inline = TRUE)),
-      if (ppi_counts || id %in% c("pca", "deg", "gsva")) tags$details(tags$summary(if (id == "gsva") "批次与协变量" else "模型与低表达过滤"), div(class = "details-content two-columns",
-        if (id != "gsva") num("min_count", "Count 下限", 10, 0),
-        if (id != "gsva") num("min_samples", "至少达到下限的样本数", 3, 1),
-        if (id != "gsva") num("alpha", "模型显著性水平", 0.05, 0.000001, 1, 0.01),
-        if (id != "gsva") selectInput("fit_type", "离散度拟合", c("Parametric" = "parametric", "Local" = "local", "Mean" = "mean"),
-          selected = isolate(input$fit_type) %or% defaults$params$fit_type %or% "parametric"),
+      if (counts_model) div(class = "two-columns",
+        num("min_count", "Count 下限", 10, 0),
+        num("min_samples", "至少达到下限的样本数", 3, 1),
+        if (!supervised) num("alpha", "模型显著性水平", 0.05, 0.000001, 1, 0.01)),
+      if (counts_model || id == "gsva") tags$details(class = "advanced-panel", `data-panel-key` = paste0(id, ":model"), tags$summary("高阶算法与筛选"), div(class = "details-content two-columns",
+        if (id != "gsva") div(class = "wide-field", selectInput("fit_type", "离散度拟合", c("Parametric" = "parametric", "Local" = "local", "Mean" = "mean"),
+           selected = initial$fit_type)),
         check("use_batch", "将技术批次纳入模型"),
-        textInput("covariates", "需额外考虑的分组表列名（逗号分隔）", defaults$params$covariates %or% "")),
-        help_note("不同时间、机器或实验批次可能影响表达。若某一组全部来自同一批次，程序无法分开判断是分组还是批次造成差异。")))
-    selection <- if (id %in% c("deg", "volcano", "heatmap") || (id == "network" && !network_files)) tagList(
-      div(class = "two-columns", numericInput("padj", "校正显著性上限", initial$padj, min = 0.000001, max = 1, step = 0.01),
-          numericInput("log2fc", "表达变化幅度下限（对数倍数）", initial$log2fc, min = 0, step = 0.1)),
+        div(class = "wide-field", textInput("covariates", "需额外考虑的分组表列名（逗号分隔）", defaults$params$covariates %or% ""))),
+        help_note("批次与实验分组完全重合时，无法区分两者影响。")))
+    selection <- if (id %in% c("deg", "volcano", "heatmap", "network")) tagList(
+      div(class = "two-columns", num("padj", "校正显著性上限", 0.05, 0.000001, 1, 0.01),
+          num("log2fc", "表达变化幅度下限（对数倍数）", 1, 0, step = 0.1)),
       selectInput("direction", "差异方向", c("全部" = "all", "上调" = "up", "下调" = "down"),
                   selected = initial$direction))
     annotation_controls <- tagList(
@@ -838,34 +924,48 @@ server <- function(input, output, session) {
       check("pathway_cluster", "按通路分块，块内按表达模式聚类", TRUE),
       help_note("填写编号时优先匹配 DEG 的 gene_id；只填基因名时报告重名歧义。同一基因可在不同通路中重复展示，汇总表保留完整统计值和表达量。"))
     specific <- switch(id,
-      pca = tagList(num("pca_top", "参与 PCA 的高变基因数", 500, 2), check("pca_scale", "PCA 前按基因标准化"),
+      pca = tagList(tags$details(class = "advanced-panel", `data-panel-key` = paste0(id, ":pca"), tags$summary("高阶算法与筛选"), div(class = "details-content", num("pca_top", "参与 PCA 的高变基因数", 500, 2), check("pca_scale", "PCA 前按基因标准化"))),
                    check("labels", "显示样本标签")),
-      deg = help_note("所有变化都以实验组相对对照组计算：正值表示实验组更高，负值表示更低。输出包括完整受检基因表和按当前阈值筛选的结果，后续富集或排序分析应保留完整表。"),
+      pls = , oplsda = tagList(
+        tags$details(class = "advanced-panel", `data-panel-key` = paste0(id, ":components"),
+          tags$summary("高阶算法与筛选"), div(class = "details-content",
+            tb_control_help("pca_top", numericInput("pca_top", "建模使用的高变基因数", initial$pca_top, min = 2, step = 1),
+              "按变换后表达的方差从高到低选取基因。"),
+            tb_control_help("pca_scale", checkboxInput("pca_scale", "建模前按基因标准化", initial$pca_scale),
+              "对每个基因减去均值并除以标准差，使基因具有相同方差。"),
+            if (id == "pls") num("pls_ncomp", "PLS 潜变量数", 2, 2)
+            else num("opls_ortho", "OPLS-DA 正交成分数", 1, 1))),
+        check("labels", "显示样本标签")),
+      deg = if (isTRUE(initial$sc_workflow_deg)) tagList(
+        tb_control_help("sc_deg_method", selectInput("sc_deg_method", "单细胞差异分析方法",
+          c("细胞组 Wilcoxon" = "wilcoxon", "按生物样本汇总后运行 DESeq2" = "pseudobulk"),
+          selected = initial$sc_deg_method),
+          "Wilcoxon 用于细胞组探索。若要比较生物样本，请选择伪批量 DESeq2，每组至少两个独立样本。"),
+        selectInput("sc_deg_group_by", "比较分组列",
+          c("自动选择" = "auto", "condition", "group", "cohort", "cluster"), selected = initial$sc_deg_group_by))
+      else help_note("所有变化都以实验组相对对照组计算：正值表示实验组更高，负值表示更低。输出包括完整受检基因表和按当前阈值筛选的结果，后续富集或排序分析应保留完整表。"),
       volcano = tagList(textAreaInput("target_text", "目的基因（每行一个基因名或 ID，可与单列表格合并）", initial$target_text, rows = 4),
                          help_note("目的基因默认红字、黄点，颜色可在图形样式中单独调整。每次同时导出上下发散和左右发散两版火山图。"),
                          check("labels", "额外标注显著基因"),
                          help_note("可直接上传差异表达任务输出的 deg_all.csv，系统会按当前阈值给上调和下调基因着色。请保留未达到阈值的基因，便于展示完整分布；修改阈值后需要重新运行筛选。")),
       heatmap = tagList(selectInput("heatmap_kind", "热图类型", c("表达热图" = "expression", "带通路注释的热图" = "annotated"), selected = initial$heatmap_kind),
         conditionalPanel("input.heatmap_kind === 'annotated'", annotation_controls),
-        conditionalPanel("input.group_mode === 'pair'",
+        conditionalPanel("input.group_mode === 'pair' && input.heatmap_input_mode === 'standard'",
           selectInput("heatmap_mode", "候选基因", c("差异基因" = "deg", "高变基因" = "variable"),
-            selected = defaults$params$heatmap_mode)),
-        conditionalPanel("input.group_mode === 'joint'", p("联合展示按所选组筛选高变基因。")),
-        conditionalPanel("input.group_mode === 'reference' || input.group_mode === 'all_pairs'",
-          p("批量模式按各比较的差异基因分别出图。"))),
+            selected = defaults$params$heatmap_mode))),
       custom_heatmap = help_note("每一行只比较同一个基因在不同样本中的高低。勾选按行标准化后，各基因可以共用同一个色尺。"),
       manual_heatmap = annotation_controls,
 
       network = tagList(
-        selectInput("network_mode", "数据来源", c("直接绘图 · Node + Edge" = "files", "生成 Node / Edge · 已有 DEG" = "results",
-          "生成 Node / Edge · 原始 Count + 分组" = "deg"), selected = initial$network_mode %or% "files"),
         selectInput("network_layout", "静态导出布局", c("力导向 FR" = "fr", "Kamada–Kawai" = "kk", "圆形" = "circle", "网格" = "grid"), selected = defaults$params$network_layout %or% "fr"),
         selectInput("network_score_scale", "Edge 分数单位", c("按字段名识别（combined_score ÷ 1000）" = "auto", "已是 0–1" = "unit", "STRING 0–1000" = "thousand"), selected = defaults$params$network_score_scale %or% "auto"),
         num("ppi_score", "标准化置信分数下限（0–1）", 0.7, 0, 1, 0.05),
-        help_note(if (network_files) "节点表给出要画的基因或蛋白，连线表说明它们如何相连。连线两端的名称应能在节点表里找到。"
-          else "按差异阈值筛选基因，再与互作参考匹配，导出可重新导入的 Node 和 Edge。留空参考边表时使用本机 STRING 物理互作库。")),
+        conditionalPanel("input.network_mode === 'files'",
+          help_note("节点表给出要画的基因或蛋白，连线表说明它们如何相连。连线两端的名称应能在节点表里找到。")),
+        conditionalPanel("input.network_mode !== 'files'",
+          help_note("按差异阈值筛选基因，再与互作参考匹配，导出可重新导入的 Node 和 Edge。留空参考边表时使用本机 STRING 物理互作库。"))),
       matrix_pca = tagList(check("matrix_use_groups", "使用分组表（可选）", FALSE),
-                           check("pca_scale", "PCA 前按特征标准化", TRUE), check("labels", "显示样本标签"),
+                           tags$details(class = "advanced-panel", `data-panel-key` = paste0(id, ":pca"), tags$summary("高阶算法与筛选"), div(class = "details-content", check("pca_scale", "PCA 前按特征标准化", TRUE))), check("labels", "显示样本标签"),
                            help_note("每行填写一个基因或指标，每列填写一个样本。第一列放每行唯一的名称，其他列只填数值。")),
       matrix_heatmap = tagList(check("matrix_use_groups", "使用分组表（可选）", FALSE),
                 selectInput("matrix_transform", "矩阵变换", c("不变换" = "none", "取对数，减少极端高值的影响" = "log2"),
@@ -873,21 +973,24 @@ server <- function(input, output, session) {
                 num("log_pseudocount", "取对数前加的数（避免零值）", 1, 0.000001, NA, 0.1)),
       circos = help_note("长度与区域起止必须使用相同单位。跨染色体连线的端点须存在于长度表。"))
     heatmap_options <- if (id %in% c("heatmap", "custom_heatmap", "manual_heatmap", "matrix_heatmap", "gsva")) tagList(
-      num("heatmap_top", "最多显示基因 / 通路数", 50, 1),
+      if (id == "gsva") num("heatmap_top", "最多显示基因 / 通路数", 50, 1) else
+        conditionalPanel("input.heatmap_input_mode === 'standard' || (input.heatmap_input_mode === 'targets' && input.heatmap_kind === 'annotated')",
+          num("heatmap_top", "最多显示基因 / 通路数", 50, 1)),
       check("row_scale", "按行标准化，比较同一基因的相对高低", TRUE),
+      tags$details(class = "advanced-panel", `data-panel-key` = paste0(id, ":cluster"), tags$summary("高阶算法与筛选"), div(class = "details-content",
       div(class = "two-columns", check("cluster_rows", "聚类基因／条目（行）", TRUE),
           check("cluster_columns", "聚类样本（列）", FALSE)),
       conditionalPanel("input.cluster_columns",
         selectInput("column_cluster_mode", "样本聚类范围",
           c("按组分块，组内聚类" = "within", "全局聚类，可跨组排列" = "global"),
           selected = defaults$params$column_cluster_mode)),
-      div(class = "two-columns", selectInput("distance", "距离度量",
+      tagList(tb_control_help("distance", selectInput("distance", "距离度量",
         c("Pearson · 比较变化趋势" = "pearson", "Spearman · 比较高低排序" = "spearman", "欧氏距离" = "euclidean", "曼哈顿距离" = "manhattan"),
-          selected = defaults$params$distance %or% "pearson"),
-        selectInput("linkage", "层次聚类连接算法", c("Complete 完全连接" = "complete",
+          selected = initial$distance)),
+        tb_control_help("linkage", selectInput("linkage", "层次聚类连接算法", c("Complete 完全连接" = "complete",
           "Average 平均连接" = "average", "Single 单连接" = "single", "Ward.D2 最小方差" = "ward.D2"),
-          selected = defaults$params$linkage %or% "complete")),
-      help_note("聚类把表达模式相似的行或列排在附近。选组内聚类时，同组样本会待在一起。Ward.D2 需搭配欧氏距离。"))
+          selected = initial$linkage))),
+      help_note("组内聚类保留分组，Ward.D2 须搭配欧氏距离。"))))
     pathway_options <- if (id %in% tb_pathway_tools) tagList(
       uiOutput("pathway_mapping_controls"),
       if (id %in% c("go", "kegg")) uiOutput("ora_metric_controls"),
@@ -915,7 +1018,7 @@ server <- function(input, output, session) {
         help_note("示例演示单列格式，正式使用请替换成当前库的名称或 ID。匹配到的通路名称默认标红，样式中可改文字和背景颜色；不改变统计、阈值或排名，匹配与是否出图另存报告。")),
       num("pathway_top", if (id == "gsea") "输出前 N 条通路曲线" else if (id == "go") "每个 GO 分类的出图条目数" else "出图条目数", 15, 1,
         if (id == "gsea") 100 else NA),
-      tags$details(tags$summary("基因集、通路排序与指定条目"), div(class = "details-content",
+      tags$details(class = "advanced-panel", `data-panel-key` = paste0(id, ":pathways"), tags$summary("基因集、通路排序与指定条目"), div(class = "details-content",
       conditionalPanel("input.pathway_source === 'custom'", selectInput("gmt_id_type", "GMT 基因标识", c("Gene Symbol" = "SYMBOL", "稳定 gene_id" = "gene_id"),
         selected = initial$gmt_id_type),
       textInput("database_version", "本地数据库版本 / 来源标记",
@@ -939,16 +1042,81 @@ server <- function(input, output, session) {
       num("immune_min_genes", "每组最少匹配基因数", 5, 2))
     general <- switch(id,
       figure_layout = num("panel_trim", "裁白容差（%）", 3, 0, 20, 1),
+      wgcna = tagList(
+        num("wgcna_top_genes", "高变基因数上限", 1000, 4, 5000),
+        selectInput("wgcna_network_type", "共表达网络类型", c("有符号" = "signed", "无符号" = "unsigned"),
+          selected = initial$wgcna_network_type),
+        num("wgcna_min_module_size", "模块最少基因数", 20, 2, 5000)),
+      sc_cellcomm = tagList(
+        selectInput("cellcomm_group_by", "通讯分析分组列",
+          c("自动识别" = "auto", "聚类" = "cluster", "分组" = "group", "条件" = "condition", "队列" = "cohort"),
+          selected = initial$cellcomm_group_by),
+        selectInput("cellcomm_expression_type", "通讯分析表达量类型",
+          c("自动识别" = "auto", "原始计数" = "counts", "归一化表达量" = "normalized"),
+          selected = initial$cellcomm_expression_type),
+        num("cellcomm_min_cells", "每组最少细胞数", 3, 2),
+        num("cellcomm_permutations", "细胞标签置换次数", 100, 10, 10000),
+        num("cellcomm_top_pairs", "出图配体–受体对数", 20, 1, 100)),
       sankey = num("sankey_gap", "节点间隔（总流量比例）", .1, 0, .5, .02),
       venn = help_note("每行填写集合名和一个成员，同一集合内重复的成员只统计一次。图上的数字表示交集或独有成员数，圆的面积不按成员数缩放；精确成员可查看导出的数据表。"),
       kmeans = tagList(num("kmeans_k", "聚类数 K", 3, 2, 100), num("kmeans_seed", "随机种子", 1, 0, 100000),
         check("kmeans_scale", "按列标准化后聚类")),
       beeswarm = tagList(check("beeswarm_box", "叠加箱线图"), check("beeswarm_log", "使用 log10 纵轴")),
       radar = check("radar_normalize", "各指标按输入对象范围归一化至 0–1"))
-    controls <- tagList(if (is.null(staged) && !id %in% c(tb_general_tools, "figure_layout")) selectInput("species", "物种", tb_species_choices,
-      selected = isolate(input$species) %or% defaults$params$species),
-      basic, selection, specific, heatmap_options, pathway_options, immune_options, general)
+    sc_controls <- NULL
+    if (id %in% tb_sc_tools) {
+      pick <- function(key, label, choices) tb_control_help(key, selectInput(key, label, choices, selected = initial[[key]]))
+      qc_tool <- id %in% c("sc_qc", "sc_filter")
+      sc_controls <- tagList(
+        if (id == "sc_qc") pick("sc_cohort_mode", "队列模式", c("单队列" = "single", "多队列" = "multi")),
+        if (qc_tool) tagList(
+          div(class = "two-columns", num("min_genes", "最少检出基因数", 10, 0), num("min_umi", "最少 UMI", 20, 0)),
+          div(class = "two-columns", num("max_mt_pct", "最大线粒体比例（%）", 20, 0, 100),
+            if (id == "sc_filter") num("max_genes", "最多检出基因数（0 为不限）", 0, 0))),
+        if (id == "sc_filter") tagList(
+          pick("sc_doublet_method", "双细胞识别算法", c("关闭" = "none", "pANN kNN（内置）" = "pANN_kNN", "scDblFinder")),
+          conditionalPanel("input.sc_doublet_method !== 'none'",
+            num("sc_doublet_rate", "预期双细胞比例（0–1）", .05, 0, .99, .01))),
+        if (id == "sc_umap") tagList(
+          num("sc_umap_levels", "降维层数", 2, 1, 3, 1),
+          conditionalPanel("input.sc_umap_levels >= 2", textInput("sc_level2_cluster", "L2 父群 ID",
+            initial$sc_level2_cluster, placeholder = "留空选择细胞最多的群")),
+          conditionalPanel("input.sc_umap_levels >= 3", textInput("sc_level3_cluster", "L3 父群 ID",
+            initial$sc_level3_cluster, placeholder = "留空选择细胞最多的群"))),
+        if (id == "sc_trajectory") textInput("sc_root_cluster", "起始细胞群", initial$sc_root_cluster),
+        tags$details(class = "advanced-panel", `data-panel-key` = paste0(id, ":sc"), tags$summary("高阶算法与筛选"),
+          div(class = "details-content",
+            if (qc_tool) pick("sc_qc_method", "质控算法", c("基础阈值过滤" = "threshold", "MAD 自适应过滤" = "MAD")) else tagList(
+              pick("sc_norm_method", "归一化算法", c("LogNormalize", "edgeR_TMM", "SCTransform")),
+              pick("sc_batch_method", "批次校正算法", c("none", "limma", "Harmony")),
+              pick("sc_dimred_method", "降维算法", c("UMAP", "tSNE", "PCA")),
+              pick("sc_cluster_method", "聚类算法", c("Louvain", "Leiden", "Walktrap")),
+              num("sc_n_pcs", "主成分数", 20, 2), num("sc_resolution", "聚类分辨率", 1, .01, 10, .1),
+              num("sc_n_neighbors", "近邻数", 15, 2),
+              if (id == "sc_trajectory") pick("sc_trajectory_method", "拟时序算法", c("MST_Diffusion_内置" = "MST_Diffusion", "Slingshot", "Monocle3"))))))
+    }
+    controls <- if (id %in% tb_sc_tools) sc_controls else tagList(if (is.null(staged) && !id %in% c(tb_general_tools, "figure_layout", "wgcna")) selectInput("species", "物种", tb_species_choices,
+      selected = isolate(if (example_checked()) example_preset()$species %or% defaults$params$species else defaults$params$species)),
+      if (id %in% c("heatmap", "custom_heatmap")) conditionalPanel(
+        if (id == "heatmap") "input.heatmap_input_mode === 'standard' || input.heatmap_kind === 'annotated'" else "input.heatmap_input_mode === 'standard'",
+        basic, selection) else if (id == "network") tagList(
+          conditionalPanel("input.network_mode === 'deg'", basic),
+          conditionalPanel("input.network_mode !== 'files'", selection)) else tagList(basic, selection),
+      if (id %in% tb_heatmap_tools) tagList(
+        conditionalPanel("input.heatmap_input_mode === 'targets'",
+          help_note("另外上传表达矩阵，用目标基因表或通路注释选出要显示的基因。")),
+        conditionalPanel("input.heatmap_input_mode === 'prefiltered'",
+          help_note("直接使用筛选后的矩阵；也可搭配筛选后的 DEG 指定要显示的行。通路注释热图还需要 DEG 的统计列和对应注释。")),
+        if (id != "manual_heatmap") conditionalPanel(
+          if (id == "heatmap") "input.heatmap_input_mode === 'prefiltered' && input.heatmap_kind !== 'annotated'" else "input.heatmap_input_mode === 'prefiltered'",
+          check("heatmap_filtered_deg", "用筛选后的 DEG 指定展示行", FALSE)),
+        if (id %in% c("heatmap", "custom_heatmap")) conditionalPanel(
+          if (id == "heatmap") "input.heatmap_input_mode !== 'standard' && input.heatmap_kind !== 'annotated'" else "input.heatmap_input_mode !== 'standard'",
+          check("matrix_use_groups", "使用分组表（可选）", FALSE))),
+      specific, heatmap_options, pathway_options, immune_options, general)
     ids <- tb_ui_ids(controls)
+    if (id %in% tb_heatmap_tools) ids <- c(ids, "heatmap_input_mode")
+    if (id == "network") ids <- c(ids, "network_mode")
     if (id %in% tb_pathway_tools) ids <- c(ids, "gene_id_column", "gene_name_column", "pathway_source")
     if (id %in% c("go", "kegg")) ids <- c(ids, "ora_filter_mode", "ora_p_column", "ora_effect_column", "padj", "log2fc", "direction")
     if (id == "immune") ids <- c(ids, "immune_source", "immune_terms")
@@ -965,10 +1133,16 @@ server <- function(input, output, session) {
   output$style_controls <- renderUI({
     req(selected() != "home")
     schema <- tb_style_schema(selected())
+    pca_style <- selected() %in% c("pca", "matrix_pca")
     if (!length(schema)) return(help_note("差异分析输出统计表，本工具没有图形样式。图像设置请在火山图或热图中调整。"))
-    saved <- isolate(if (in_bulk_step()) bulk()$stage_styles[[bulk_key()]] %or% bulk()$style %or% list() else style_cache[[selected()]] %or% list())
-    if (selected() == "figure_layout" && is.null(saved$panel_paper)) saved$panel_paper <- "A4"
-    style <- utils::modifyList(defaults$style, saved)
+    workflow <- in_bulk_step()
+    saved <- isolate(if (workflow) bulk()$stage_styles[[bulk_key()]] %or% bulk()$style %or% list() else style_cache[[selected()]] %or% list())
+    baseline <- defaults$style
+    if (selected() == "figure_layout") baseline$panel_paper <- "A4"
+    if (selected() == "sc_umap") baseline$formats <- c("png", "svg", "tiff", "pdf")
+    fields <- c(names(do.call(c, unname(schema))), "formats", "gradient")
+    rendered_style <<- list(tool = selected(), workflow = workflow, defaults = baseline[fields])
+    style <- utils::modifyList(baseline, saved)
     render_field <- function(name, definition) {
       id <- paste0("style_", name)
       value <- style[[name]]
@@ -979,23 +1153,35 @@ server <- function(input, output, session) {
           textInput(id, definition$label, value, placeholder = if (name == "pathway_target_fill") "#FFF2CC 或 transparent" else "#C62828"),
           div(class = "hex-color-preview", `data-color-preview-for` = id,
             `data-allow-transparent` = tolower(as.character(name == "pathway_target_fill")),
-            tags$span(class = "hex-color-swatch", `aria-hidden` = "true"), tags$small(class = "hex-color-code")),
-          tags$small(class = "hex-color-guidance", if (name == "pathway_target_fill")
-            "仅铺在目的通路名称后面。填 # 加 6 位十六进制色，如 #FFF2CC；transparent 表示不填充。"
-            else "仅改变目的通路名称的文字。填 # 加 6 位十六进制色，如 #C62828。"))
+            tags$span(class = "hex-color-swatch", `aria-hidden` = "true"), tags$small(class = "hex-color-code")))
           else div(class = "color-control", tags$span(class = "color-swatch", style = paste0("background:", value)), textInput(id, definition$label, value)),
         select = selectInput(id, definition$label, definition$choices, selected = value),
         flag = checkboxInput(id, definition$label, value))
-      region_on <- "(input.style_pca_ellipse_2d || input.style_pca_ellipse_3d)"
+      region_on <- if (pca_style) "(input.style_pca_ellipse_2d || input.style_pca_ellipse_3d)" else "input.style_pca_ellipse_2d"
+      marginal_on <- if (pca_style) "(input.style_pca_marginal_2d || input.style_pca_marginal_3d)" else "input.style_pca_marginal_2d"
       condition <- if (name %in% c("pca_confidence", "pca_region_type", "pca_region_fill")) region_on
+        else if (name == "pca_marginal_bins") paste(marginal_on, "&& input.style_pca_marginal_type === 'histogram'")
+        else if (name == "pca_marginal_adjust") paste(marginal_on, "&& input.style_pca_marginal_type === 'density'")
+        else if (name %in% c("pca_marginal_type", "pca_marginal_size", "pca_marginal_alpha")) marginal_on
         else if (name == "pca_region_color") paste(region_on, "&& input.style_pca_region_fill === 'solid'")
         else if (name == "pca_region_alpha") paste(region_on, "&& input.style_pca_region_fill !== 'outline'")
-        else if (name %in% c("legend_align", "legend_text_size", "legend_title_size", "legend_key_size", "legend_gap")) "input.style_legend_position !== 'none'"
+        else if (name %in% c("legend_direction", "legend_align", "legend_ncol", "legend_text_size", "legend_title_size", "legend_key_size", "legend_gap", "legend_key_spacing")) "input.style_legend_position !== 'none'"
         else if (selected() == "figure_layout" && name %in% c("width", "height")) "input.style_panel_paper === 'custom'"
         else if (name == "panel_orientation") "input.style_panel_paper !== 'custom'"
         else if (name %in% c("enrichment_orientation", "enrichment_bar_width", "enrichment_bar_length")) "input.style_enrichment_kind !== 'dot'"
         else if (name %in% c("enrichment_size_min", "enrichment_size_max")) "input.style_enrichment_kind !== 'bar'" else if (name %in% c("network_low", "network_mid", "network_high")) "input.style_network_color_by === 'auto' || input.style_network_color_by === 'log2FC'" else if (name == "network_node_color") "input.style_network_color_by !== 'log2FC'" else if ((name == "network_label_top" || (selected() == "network" && name == "label_size"))) "input.style_network_labels" else NULL
       explanation <- switch(name,
+        pathway_target_fill = "仅铺在目的通路名称后面。填 # 加 6 位十六进制色，如 #FFF2CC；transparent 表示不填充。",
+        pathway_target_color = "仅改变目的通路名称的文字。填 # 加 6 位十六进制色，如 #C62828。",
+        pca_marginal_2d = if (pca_style) "在上方显示 PC1、右侧显示 PC2 的分组投影，沿用散点配色和坐标范围。修改后可仅重绘。"
+          else "在得分图上方和右侧显示相应坐标轴的分组投影。",
+        pca_marginal_3d = "在三维图侧边分别显示 PC1、PC2、PC3 的一维分布；需要已有 PC3 坐标。",
+        pca_marginal_type = "密度按组归一化，不表示样本数；直方图使用各组共用的分箱，显示样本数。少量或恒定取值组仅以刻线表示密度投影位置。",
+        pca_marginal_adjust = if (pca_style) "以该主成分全体样本计算共同带宽，再乘此系数。较大时曲线更平滑，较小时保留更多局部起伏。"
+          else "各组共用同一带宽。调大系数可使密度曲线更平滑。",
+        pca_marginal_bins = if (pca_style) "同一主成分的所有分组共用这些分箱，便于比较。分箱越多，柱子越窄。"
+          else "同一坐标轴上的各组共用分箱。分箱越多，柱子越窄。",
+        pca_marginal_size = "设为 0.25 时，边缘区域约为主图相应方向尺寸的四分之一。画布尺寸保持使用当前设置。",
         heat_cell_width = "设置每一列色块的宽度，填 0 由程序自动安排。宽度合计超过画布时会缩回可用范围，请配合画布尺寸调整。",
         heat_cell_height = "设置每一行色块的高度，填 0 自动安排。行很多时，可增大画布高度；很小的色块会自动缩小文字以避免重叠。",
         show_row_tree = "显示基因或条目的相似关系分支。请先在分析设置里启用行聚类；隐藏树后仍保留已有排列。",
@@ -1005,20 +1191,35 @@ server <- function(input, output, session) {
         enrichment_bar_width = "统一调整所有柱子的粗细，数值越大，柱子越粗。各条目的真实比例保持原样。",
         enrichment_bar_length = "调整最长一条柱子占数值轴的比例。较小的百分比会留下更多空白，所有柱子按同一尺度变化，统计值保持原样。",
         z_limit = "控制热图颜色变化到哪一个数值达到最深。超过范围的值使用端点颜色，作图原始数据会完整保留。",
-        legend_position = "选择图例放在哪一边。图例会占用独立空间，以减少它与主图相互遮挡。",
+        legend_position = "选择图例放在主图哪一边，或隐藏图例。图例会占用独立空间，以减少与主图相互遮挡。",
+        legend_direction = "单独控制图例项是横排还是竖排，不受图例所在方位限制。",
+        legend_ncol = "指定图例分几列排列，填 0 由程序按方向自动排布。",
+        legend_gap = "调整图例与主图坐标区之间的距离（毫米）。",
+        legend_key_spacing = "调整图例中各个条目之间的间距（毫米）。",
+        plot_margin = "调整整张图形四周留白宽度（毫米）。",
+        panel_margin = "调整组图四周页边距占画布的比例（%）。",
+        panel_gap_x = "调整同一行相邻子图之间的水平间距（%）。",
+        panel_gap_y = "调整相邻行子图之间的垂直间距（%）。",
         legend_text_size = "调整图例中每个名称的字号。分组名或条目名很长时，可配合图例位置和画布尺寸调整。",
         term_wrap = "通路名称每行最多显示的字符数。调小会换成更多行，调大则名称横向更长。",
         NULL)
-      if (!is.null(explanation)) control <- div(`data-help` = explanation, control)
+      control <- tb_control_help(id, control, explanation)
       if (name == "panel_rows") control <- tagList(control, uiOutput("paper_preview"))
       if (is.null(condition)) control else conditionalPanel(condition, control)
     }
-    tagList(if (selected() != "figure_layout") tb_palette_ui(style),
-      lapply(names(schema), function(group) tags$fieldset(class = "style-group",
+    render_section <- function(group) tags$fieldset(class = "style-group",
       tags$legend(group), div(class = if (group == "目的通路标记") "pathway-color-fields" else "two-columns",
-        lapply(names(schema[[group]]), function(name) render_field(name, schema[[group]][[name]]))))),
-      checkboxGroupInput("style_formats", "导出格式", c("PNG" = "png", "SVG" = "svg", "TIFF" = "tiff", "PDF" = "pdf"),
-        selected = style$formats, inline = TRUE))
+        lapply(names(schema[[group]]), function(name) render_field(name, schema[[group]][[name]]))))
+    submenu_groups <- intersect(names(schema), c("图例", "间距与边距"))
+    basic_groups <- setdiff(names(schema), submenu_groups)
+    formats_ui <- checkboxGroupInput("style_formats", "导出格式", c("PNG" = "png", "SVG" = "svg", "TIFF" = "tiff", "PDF" = "pdf"),
+      selected = style$formats, inline = TRUE)
+    basic_ui <- tagList(if (selected() != "figure_layout") tb_palette_ui(style),
+      lapply(basic_groups, render_section), formats_ui)
+    if (!length(submenu_groups)) return(basic_ui)
+    tabsetPanel(id = "style_submenu", type = "tabs",
+      tabPanel("图形与配色", basic_ui),
+      tabPanel("图例与排版微调", lapply(submenu_groups, render_section)))
   })
 
   output$paper_preview <- renderUI({
@@ -1048,7 +1249,7 @@ server <- function(input, output, session) {
         tags$figcaption("分栏示意 · 实际排版按裁切后的图片比例调整"))
     }, error = function(e) {
       if (inherits(e, "shiny.silent.error")) return(NULL)
-      p(class = "field-help", conditionMessage(e))
+      div(class = "field-help", role = "alert", conditionMessage(e))
     })
   })
 
@@ -1089,10 +1290,8 @@ server <- function(input, output, session) {
     nodes <- tb_flow_nodes(bulk())
     ids <- vapply(nodes, `[[`, character(1), "id")
     labels <- paste(seq_along(nodes), vapply(nodes, function(x) catalog$title[match(x$tool, catalog$id)], character(1)))
-    showModal(modalDialog(title = if (mode == "review") "哪些图片值得保留关注？" else "从本次自动化流程挑选", size = "l",
-      p(if (mode == "review") "点击图片标记感兴趣；黄色星形表示已标记。这里仅展示当前步骤生成的 PNG，不需要事先下载。"
-        else "点击图片即可填入当前组图位置。可按步骤或星标筛选，黄色星形表示之前标记的图片。"),
-      if (mode != "review") tagList(
+    showModal(modalDialog(title = if (mode %in% c("review", "star")) "哪些图片值得保留关注？" else "从本次自动化流程挑选", size = "l",
+      if (!mode %in% c("review", "star")) tagList(
         div(class = "bulk-gallery-stages", paste(labels, collapse = " → ")),
         selectInput("gallery_step", "分析步骤", c("全部" = "all", stats::setNames(ids, labels))),
         checkboxInput("gallery_favorites", "只看感兴趣的图片", FALSE),
@@ -1102,15 +1301,16 @@ server <- function(input, output, session) {
   }
   output$bulk_gallery_images <- renderUI({
     items <- gallery()
-    if (gallery_mode() == "review") {
+    if (gallery_mode() %in% c("review", "star")) {
       items <- Filter(function(x) identical(x$step, gallery_step()), items)
     } else items <- Filter(function(x) (!isTRUE(input$gallery_favorites) || x$favorite) &&
       ((input$gallery_step %or% "all") == "all" || identical(x$step, input$gallery_step)), items)
-    if (!length(items)) return(p(if (gallery_mode() == "review") "本步骤没有可选的 PNG，请返回检查当前任务输出。"
+    if (!length(items)) return(div(class = "empty-small", if (gallery_mode() %in% c("review", "star")) "本步骤没有可选的 PNG，请返回检查当前任务输出。"
       else "当前筛选下没有图片。可取消感兴趣筛选或切换分析步骤。"))
     order <- order(vapply(items, `[[`, numeric(1), "size"), decreasing = !identical(input$gallery_sort, "asc"))
     div(class = "bulk-gallery", lapply(items[order], function(x) {
       tags$button(type = "button", class = "bulk-gallery-item", `data-gallery-image` = x$id,
+        `data-help` = if (gallery_mode() %in% c("review", "star")) "点击切换图片星标。" else "点击将这张图片填入当前组图位置。",
         `aria-pressed` = tolower(as.character(x$favorite)),
         tags$img(src = paste0("/", cache_prefix, "/", basename(x$path)), alt = x$name),
         tags$span(class = paste("gallery-star", if (x$favorite) "favorite"), HTML('<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 2 3 6 7 1-5 5 1 7-6-3-6 3 1-7-5-5 7-1z"/></svg>')),
@@ -1119,7 +1319,7 @@ server <- function(input, output, session) {
   })
   observeEvent(input$gallery_image, {
     items <- gallery(); item <- items[[input$gallery_image]]; req(item, bulk_active())
-    if (gallery_mode() == "review") {
+    if (gallery_mode() %in% c("review", "star")) {
       item$favorite <- !item$favorite; items[[item$id]] <- item; gallery(items)
     } else {
       field <- gallery_panel(); req(field %in% active_fields(), selected() == "figure_layout")
@@ -1146,6 +1346,7 @@ server <- function(input, output, session) {
   })
   session$onSessionEnded(function() {
     if (isTRUE(isolate(save_bulk_progress()))) clear_bulk_cache()
+    if (dir.exists(cache_dir) && !length(list.files(cache_dir, all.files = TRUE, no.. = TRUE))) unlink(cache_dir, recursive = TRUE)
     removeResourcePath(cache_prefix)
   })
   observeEvent(input$ppi_cache_image, {
@@ -1163,7 +1364,8 @@ server <- function(input, output, session) {
   output$download_bulk_all <- downloadHandler(
     filename = function() paste0(basename(project_folder()), "_", format(Sys.time(), "%Y%m%d%H%M%S", tz = "Asia/Shanghai"), ".zip"),
     content = function(file) {
-      tb_bulk_archive(req(bulk()), as.list(bulk_jobs), gallery(), file)
+      tb_bulk_archive(req(bulk()), as.list(bulk_jobs), gallery(), file,
+        include_reproduce = tb_read_settings(app_root)$include_reproduce)
     })
 
   bulk_jobs <- new.env(parent = emptyenv())
@@ -1197,43 +1399,68 @@ server <- function(input, output, session) {
     showNotification("已恢复上次流程、参数和选图。")
   }, error = function(e) showNotification(conditionMessage(e), type = "error")))
 
+  sc_setup_ui <- function() {
+    div(class = "workspace tool-workspace",
+      div(class = "tool-header", h1("单细胞转录组",
+        `data-help` = "从队列质控和细胞过滤到差异、通路、网络与免疫浸润。", tabindex = "0")),
+      div(class = "panel", uiOutput("input_controls"),
+        selectInput("species", "物种", tb_species_choices, selected = defaults$params$species),
+        selectInput("sc_palette", "本次流程科研配色（必选）", names(tb_palettes()),
+          selected = if (saved_project$palette_preset != "default") saved_project$palette_preset),
+        actionButton("sc_start", "进入第一步", class = "primary-button"),
+        if (!is.null(tb_flow_load(app_root))) actionButton("bulk_resume", "恢复上次自动化分析")))
+  }
+  observeEvent(input$sc_start, tryCatch({
+    req(selected() == "sc_workflow", is.null(job()) || !job()$process$is_alive())
+    paths <- stats::setNames(lapply(active_fields(), read_input), active_fields())
+    if (!file.exists(paths$matrix)) stop("请上传单细胞表达矩阵。")
+    palette <- tb_palette_style(input$sc_palette)
+    if (is.null(palette)) stop("请先选择本次流程的科研配色。")
+    flow <- list(id = basename(tempfile("flow-")), kind = "sc_workflow", style = palette,
+      palette_name = input$sc_palette, step = 1L, furthest = 1L, nodes = tb_flow_nodes_from_tools(tb_sc_steps),
+      stage_params = list(), inputs = paths, params = list(species = input$species %or% defaults$params$species,
+        min_count = defaults$params$min_count),
+      terms = list(), custom = FALSE,
+      synthetic = FALSE, approved = list(), skipped = list(), project_name = basename(project_folder()))
+    tb_flow_forget(app_root)
+    clear_bulk_cache(); rm(list = ls(bulk_jobs), envir = bulk_jobs)
+    open_bulk_step(flow); save_bulk_progress()
+  }, error = function(e) showNotification(conditionMessage(e), type = "error")))
   bulk_setup_ui <- function() {
     div(class = "workspace tool-workspace",
       div(class = "tool-header", guide_heading("Bulk RNA-seq 自动化分析", "bulk")),
-      p(paste(unname(tb_bulk_steps), collapse = " → ")),
       div(class = "tool-layout",
         div(class = "configuration-column",
-          div(class = "panel", section_title("01", "分析输入", "计数表记录每个基因在各样本中测到的原始数量，分组表说明样本属于哪个条件。两张表中的样本名应完全一致，也可勾选示例由系统提供。"),
+          div(class = "panel", section_title("分析输入", "完整流程需要 Count 和分组文件，两表的样本名称须一致。自定义流程可在各步骤按需上传文件。"),
             example_switch(),
-            p("完整 RNA-seq 流程请导入 Count 和分组。自定义其他工具时可先选择流程，再在相应步骤上传实际需要的文件。"),
             uiOutput("input_controls")),
-          div(class = "panel", section_title("02", "物种与比较", "选择数据对应的人或小鼠，再明确实验组与对照组。后续差异、通路和网络步骤沿用这一比较方向，正的变化值表示实验组更高。"),
-            selectInput("species", "物种", tb_species_choices),
+          div(class = "panel", section_title("物种与比较", "后续差异、通路和网络步骤沿用这一比较方向，正的变化值表示实验组更高。"),
+            selectInput("species", "物种", tb_species_choices, selected = defaults$params$species),
             group_mode_ui("bulk", defaults$params),
             actionButton("refresh_groups", "读取当前分组", class = "small-button"),
             textOutput("group_summary"),
-            tags$details(tags$summary("共享模型参数"), div(class = "two-columns",
+            tags$details(class = "advanced-panel", `data-panel-key` = "bulk:model", tags$summary("共享模型参数"), div(class = "details-content two-columns",
               num("bulk_min_count", "Count 下限", defaults$params$min_count, 0),
               num("bulk_min_samples", "最少样本数", defaults$params$min_samples, 1),
-              selectInput("bulk_fit_type", "离散度拟合", c("Parametric" = "parametric", "Local" = "local", "Mean" = "mean")),
+              selectInput("bulk_fit_type", "离散度拟合", c("Parametric" = "parametric", "Local" = "local", "Mean" = "mean"),
+                selected = defaults$params$fit_type),
               checkboxInput("bulk_batch", "纳入技术批次"),
-              textInput("bulk_covariates", "需额外考虑的分组表列名（逗号分隔）")))),
+              div(class = "wide-field", textInput("bulk_covariates", "需额外考虑的分组表列名（逗号分隔）"))))),
           div(class = "panel",
-            selectInput("bulk_palette", "本次流程科研配色（必选）", c("请选择…" = "", stats::setNames(names(tb_palettes()), names(tb_palettes())))),
+            selectInput("bulk_palette", "本次流程科研配色（必选）", c("请选择…" = "", stats::setNames(names(tb_palettes()), names(tb_palettes()))),
+              selected = if (saved_project$palette_preset != "default") saved_project$palette_preset else ""),
             help_note("全部步骤默认沿用此配色，仍可单独调整字号、点大小等样式。")),
           if (!is.null(tb_flow_load(app_root))) actionButton("bulk_resume", "恢复上次自动化分析", class = "secondary-button"),
           actionButton("bulk_start", "选择分析流程", class = "primary-button")),
         div(class = "configuration-column",
-          div(class = "panel", section_title("03", "通路与互作", "通路分析需要基因集，网络分析需要参考互作。可以选择公共库或自备文件；各步骤运行前还能审核来源、调整筛选和绘图参数。"),
+          div(class = "panel", section_title("通路与互作", "多个通路 ID 用逗号或空格分隔，GSEA 选择一条曲线。PPI 默认用所选物种的本机 STRING 物理互作库，也可上传含 from、to、score（0–1）的 Edge 表。"),
             textInput("bulk_go", "GO 条目 ID（可选）", placeholder = "GO:0006955"),
             textInput("bulk_kegg", "KEGG 条目 ID（可选）", placeholder = "hsa04620 或 mmu04620"),
             textInput("bulk_gsea", "GSEA 曲线条目 ID（可选）"),
             textInput("bulk_gsva", "GSVA 热图条目 ID（可选）"),
-            p("多个 ID 用逗号或空格分隔。GSEA 选择一条曲线。"),
             checkboxInput("bulk_custom", "GSEA 和 GSVA 使用已上传的自建 GMT"),
             selectInput("bulk_gmt_id", "自建 GMT 的基因标识", c("Gene Symbol" = "SYMBOL", "稳定 gene_id" = "gene_id")),
-            textInput("bulk_gmt_version", "自建 GMT 来源与版本"),
-            p("PPI 默认用所选物种的本机 STRING 物理互作库。也可在此处或 PPI 步骤上传 Edge 表覆盖预设，需含 from、to、score（0–1）。")))))
+            textInput("bulk_gmt_version", "自建 GMT 来源与版本")))))
   }
 
   restore_job <- function(current) {
@@ -1260,16 +1487,28 @@ server <- function(input, output, session) {
       gallery(old[!remove])
       flow$furthest <- flow$step
       flow$stage_params[[key]] <- spec$params
-      flow$stage_inputs[[key]] <- spec$inputs
-      for (field in intersect(c("counts", "groups", "deg"), names(spec$inputs))) {
-        path <- spec$inputs[[field]]
-        if (nzchar(path) && file.exists(path)) flow$inputs[[field]] <- path
+      if (identical(flow$kind, "sc_workflow")) {
+        # Persist only uploads and overrides. Linked files are resolved from the current approvals.
+        flow$stage_inputs[[key]] <- NULL
+        stage <- tb_bulk_spec(flow, selected(), defaults)
+        fields <- active_fields()
+        flow$stage_inputs[[key]] <- spec$inputs[fields[vapply(fields, function(field)
+          nzchar(spec$inputs[[field]] %or% "") && !identical(spec$inputs[[field]], stage$inputs[[field]]), logical(1))]]
+      } else {
+        flow$stage_inputs[[key]] <- spec$inputs
+        for (field in intersect(c("counts", "groups", "deg"), names(spec$inputs))) {
+          path <- spec$inputs[[field]]
+          if (nzchar(path) && file.exists(path)) flow$inputs[[field]] <- path
+        }
       }
       flow$stage_styles[[key]] <- spec$style
       bulk(flow)
       bulk_jobs[[key]] <- current
       flow <- bulk()
       shared <- c("species", "control", "treatment", "min_count", "min_samples", "alpha", "fit_type", "use_batch", "covariates", "group_mode", "group_subset")
+      if ((selected() == "pca" && isTRUE(flow$params$group_mode %in% c("reference", "all_pairs"))) ||
+          (selected() %in% tb_heatmap_tools && spec$params$heatmap_input_mode != "standard"))
+        shared <- setdiff(shared, c("group_mode", "control", "treatment", "group_subset"))
       for (key in intersect(shared, parameter_ids())) flow$params[[key]] <- spec$params[[key]]
       bulk(flow)
       save_bulk_progress()
@@ -1290,6 +1529,16 @@ server <- function(input, output, session) {
     }
     bulk(flow)
     bulk_active(TRUE)
+    if (identical(flow$kind, "sc_workflow") && step %in% c("deg", "gsva")) {
+      stage <- tb_bulk_spec(flow, step, defaults)
+      choices <- tryCatch({
+        path <- stage$inputs$groups
+        if (step == "deg") unique(tb_sc_group_values(tb_read_preview(path, n = -1L), stage$params$sc_deg_group_by))
+        else unique(tb_read_groups(path)$condition)
+      }, error = function(e) character())
+      group_choices(if (length(choices)) choices else c(defaults$params$control, defaults$params$treatment))
+      groups_message("")
+    }
     choose_tool(step)
     restore_job(saved)
     if (!is.null(saved)) {
@@ -1307,20 +1556,22 @@ server <- function(input, output, session) {
   observeEvent(input$bulk_start, {
     if (selected() != "bulk" || (!is.null(job()) && job()$process$is_alive())) return()
     tryCatch({
-      palette <- tb_palettes()[[input$bulk_palette %or% ""]]
+      palette <- tb_palette_style(input$bulk_palette)
       if (is.null(palette)) stop("请先选择本次流程的科研配色。")
-      palette$gradient <- paste(palette$colors %or% unlist(palette[c("low", "mid", "high")]), collapse = ";")
       fields <- active_fields()
       paths <- stats::setNames(lapply(fields, read_input), fields)
       has_groups <- nzchar(paths$groups %or% "") && file.exists(paths$groups)
       groups <- if (has_groups) unique(tb_read_groups(paths$groups)$condition) else c("Control", "Treatment")
       mode <- if (has_groups) input$group_mode %or% "pair" else "pair"
+      single <- length(groups) == 1L || mode == "single"
+      qc_group <- if (length(groups) == 1L) groups else input$control
+      if (single && !isTRUE(qc_group %in% groups)) stop("请先读取分组表，并选择质控组。")
       subset <- input$group_subset %or% character()
       included <- if (length(subset) && mode != "pair") intersect(groups, subset) else groups
-      if (length(included) < 2L) stop("至少纳入两个组。")
-      contrast <- switch(mode, pair = if (has_groups) c(input$control, input$treatment) else c("Control", "Treatment"),
+      if (!single && length(included) < 2L) stop("至少纳入两个组。")
+      contrast <- if (single) rep(qc_group, 2L) else switch(mode, pair = if (has_groups) c(input$control, input$treatment) else c("Control", "Treatment"),
         reference = c(input$control, setdiff(included, input$control)[1L]), all_pairs = included[1:2])
-      if (length(contrast) != 2L || anyDuplicated(contrast) || !all(contrast %in% included))
+      if (!single && (length(contrast) != 2L || anyDuplicated(contrast) || !all(contrast %in% included)))
         stop("请先读取分组表，并选择两个不同的组。")
       ids <- c(go = trimws(input$bulk_go), kegg = trimws(input$bulk_kegg),
         gsea = trimws(input$bulk_gsea), gsva = trimws(input$bulk_gsva))
@@ -1332,7 +1583,8 @@ server <- function(input, output, session) {
       preset <- if (example_checked()) example_preset()
       species <- preset$species %or% input$species
       parameters <- list(species = species, control = contrast[1L], treatment = contrast[2L],
-        group_mode = mode, group_subset = subset,
+        group_mode = if (single) "pair" else mode, group_subset = if (single) character() else subset,
+        model_groups = if (single) qc_group else character(),
         min_count = input$bulk_min_count, min_samples = input$bulk_min_samples, fit_type = input$bulk_fit_type,
         use_batch = isTRUE(input$bulk_batch), covariates = input$bulk_covariates %or% "",
         database_version = if (synthetic) "biometa synthetic example" else input$bulk_gmt_version,
@@ -1340,9 +1592,10 @@ server <- function(input, output, session) {
       flow <- list(id = basename(tempfile("flow-")), style = palette, palette_name = input$bulk_palette, step = 1L, furthest = 1L, nodes = flow_plan(), stage_params = list(), inputs = paths, params = parameters, terms = ids,
         custom = custom, synthetic = synthetic, approved = list(), skipped = list(),
         project_name = basename(project_folder()))
+      flow$single_group <- single
       flow_draft(flow)
       showModal(modalDialog(title = "选择本次分析流程", size = "l",
-        radioButtons("flow_plan_mode", "流程方案", c("默认完整流程" = "default", "自定义 / 本地预设" = "custom"), selected = if (is.null(tb_read_settings(app_root)$workflow_preset)) "default" else "custom"),
+        radioButtons("flow_plan_mode", "流程方案", c(if (single) c("单组质控、PCA 与组图" = "default") else c("默认完整流程" = "default"), "自定义 / 本地预设" = "custom"), selected = if (single || is.null(tb_read_settings(app_root)$workflow_preset)) "default" else "custom"),
         selectInput("flow_add_tool", "添加工作站已有分析", stats::setNames(catalog$id, catalog$title)),
         actionButton("flow_add", "添加步骤"), uiOutput("flow_plan_editor"),
         checkboxInput("flow_save_preset", "保存为下次自定义预设（保留在本机设置中）", FALSE),
@@ -1351,8 +1604,8 @@ server <- function(input, output, session) {
   })
 
   output$flow_plan_editor <- renderUI({
-    nodes <- if (identical(input$flow_plan_mode, "default")) tb_flow_nodes() else flow_plan()
-    if (!length(nodes)) return(p("尚未选择步骤，请从上方添加本次需要的分析。"))
+    nodes <- if (identical(input$flow_plan_mode, "default")) tb_bulk_default_nodes(flow_draft()) else flow_plan()
+    if (!length(nodes)) return(div(class = "empty-small", "尚未选择步骤，请从上方添加本次需要的分析。"))
     tags$ol(class = "flow-plan-editor", lapply(seq_along(nodes), function(i) {
       node <- nodes[[i]]
       tags$li(`data-flow-index` = i, tags$button(type = "button", draggable = "true", `data-flow-drag` = i,
@@ -1363,23 +1616,23 @@ server <- function(input, output, session) {
   })
   observeEvent(input$flow_add, {
     req(input$flow_add_tool %in% catalog$id)
-    nodes <- if (identical(input$flow_plan_mode, "default")) tb_flow_nodes() else flow_plan()
+    nodes <- if (identical(input$flow_plan_mode, "default")) tb_bulk_default_nodes(flow_draft()) else flow_plan()
     tools <- vapply(nodes, `[[`, character(1), "tool")
     flow_plan(tb_flow_nodes_from_tools(c(tools, input$flow_add_tool)))
     updateRadioButtons(session, "flow_plan_mode", selected = "custom")
   })
   observeEvent(input$flow_remove, {
-    i <- as.integer(input$flow_remove); nodes <- if (identical(input$flow_plan_mode, "default")) tb_flow_nodes() else flow_plan()
+    i <- as.integer(input$flow_remove); nodes <- if (identical(input$flow_plan_mode, "default")) tb_bulk_default_nodes(flow_draft()) else flow_plan()
     if (!is.na(i) && i >= 1L && i <= length(nodes)) flow_plan(nodes[-i])
     updateRadioButtons(session, "flow_plan_mode", selected = "custom")
   })
   observeEvent(input$flow_reorder, {
-    order <- as.integer(unlist(input$flow_reorder)); nodes <- if (identical(input$flow_plan_mode, "default")) tb_flow_nodes() else flow_plan()
+    order <- as.integer(unlist(input$flow_reorder)); nodes <- if (identical(input$flow_plan_mode, "default")) tb_bulk_default_nodes(flow_draft()) else flow_plan()
     if (length(order) == length(nodes) && setequal(order, seq_along(nodes))) flow_plan(nodes[order])
     updateRadioButtons(session, "flow_plan_mode", selected = "custom")
   })
   observeEvent(input$flow_plan_start, tryCatch({
-    nodes <- if (identical(input$flow_plan_mode, "default")) tb_flow_nodes() else flow_plan()
+    nodes <- if (identical(input$flow_plan_mode, "default")) tb_bulk_default_nodes(flow_draft()) else flow_plan()
     tb_flow_validate(nodes, catalog$id)
     flow <- req(flow_draft()); flow$nodes <- nodes
     if (isTRUE(input$flow_save_preset)) {
@@ -1400,18 +1653,28 @@ server <- function(input, output, session) {
     div(class = "panel bulk-progress",
       tags$ol(lapply(seq_along(tb_flow_nodes(flow)), function(i) {
         node <- tb_flow_nodes(flow)[[i]]
-        tags$li(class = if (i == flow$step) "current" else if (!is.null(flow$approved[[node$id]])) "approved",
+        tags$li(class = if (i == flow$step) "current" else if (!is.null(flow$approved[[node$id]])) "approved" else if (isTRUE(flow$skipped[[node$id]])) "skipped",
           tags$button(type = "button", `data-bulk-jump` = node$id,
             disabled = if (i > (flow$furthest %or% flow$step)) "disabled",
             `aria-current` = if (i == flow$step) "step", catalog$title[match(node$tool, catalog$id)]))
       })),
-      if (step == "figure_layout") p("可从本次流程缓存挑选图片，也可以拖拽或浏览本地图片。设置序号样式后点击运行组图。")
-      else if (step == "network" && is.null(current)) p("请补交本地互作 Edge 表，再运行本步。"),
-      if (step == "pca" && !complete && (is.null(current) || !current$process$is_alive()))
-        actionButton("bulk_back_setup", "返回输入设置", class = "secondary-button"),
-      if (complete && flow$step < length(tb_flow_nodes(flow))) actionButton("bulk_next", "下一步 · 挑选图片", class = "primary-button"),
-      if (flow$step == length(tb_flow_nodes(flow)) && complete) downloadButton("download_bulk_all", "下载全流程结果"),
-      if (flow$step == length(tb_flow_nodes(flow)) && complete) actionButton("bulk_new", "新建 Bulk 流程", class = "secondary-button"))
+      if (step == "network" && is.null(current) && !identical(flow$kind, "sc_workflow"))
+        div(class = "field-help", "请补交本地互作 Edge 表，再运行本步。"),
+      div(class = "bulk-action-bar",
+        div(class = "bulk-action-left",
+          if (flow$step > 1L) tags$button(type = "button", class = "secondary-button", `data-bulk-jump` = tb_flow_nodes(flow)[[flow$step - 1L]]$id, disabled = if (!is.null(current) && current$process$is_alive()) "disabled", "上一步"),
+          if (!complete && (flow$step > 1L || identical(flow$kind, "sc_workflow")) && flow$step < length(tb_flow_nodes(flow)) && !step %in% c("deg", "figure_layout") && is.null(flow$approved[[bulk_key()]]) && (is.null(current) || !current$process$is_alive()))
+            actionButton("bulk_skip", "跳过", class = "ghost-button"),
+          if (step %in% c("pca", "sc_qc") && !complete && (is.null(current) || !current$process$is_alive()))
+        actionButton("bulk_back_setup", "返回输入设置", class = "secondary-button")),
+        div(class = "bulk-action-tools",
+          if (complete) tags$button(type = "button", class = "secondary-button", `data-rerun-current` = "true", "重新运行"),
+          if (complete) actionButton("bulk_star", "标星", class = "bulk-star ghost-button", `aria-pressed` = tolower(as.character(any(vapply(gallery(), function(x) identical(x$step, bulk_key()) && isTRUE(x$favorite), logical(1))))), `data-help` = "选择本步需要标星的图片。"),
+          if (complete && flow$step < length(tb_flow_nodes(flow))) downloadButton("download_bulk_all", "下载全流程结果", class = "secondary-button"),
+          if (complete && flow$step == length(tb_flow_nodes(flow))) actionButton("bulk_new", if (identical(flow$kind, "sc_workflow")) "新建单细胞流程" else "新建 Bulk 流程", class = "secondary-button")),
+        div(class = "bulk-action-primary",
+      if (complete && flow$step < length(tb_flow_nodes(flow))) actionButton("bulk_next", "确认并下一步", class = "primary-button"),
+      if (flow$step == length(tb_flow_nodes(flow)) && complete) downloadButton("download_bulk_all", "完成分析 · 下载全流程", class = "primary-button"))))
   })
 
   advance_bulk <- function() {
@@ -1419,6 +1682,7 @@ server <- function(input, output, session) {
     current <- req(job())
     req(identical(current$directory, bulk_jobs[[key]]$directory), identical(result()$status, "completed"))
     flow$approved[[key]] <- current$directory
+    flow$skipped[[key]] <- NULL
     if (step == "deg") flow$params[c("padj", "log2fc", "direction")] <- last_spec()$params[c("padj", "log2fc", "direction")]
     if (flow$step < length(tb_flow_nodes(flow))) {
       flow$step <- flow$step + 1L
@@ -1426,6 +1690,16 @@ server <- function(input, output, session) {
       open_bulk_step(flow)
     }
   }
+  observeEvent(input$bulk_skip, {
+    flow <- req(bulk()); key <- bulk_key()
+    req(flow$step > 1L || identical(flow$kind, "sc_workflow"), flow$step < length(tb_flow_nodes(flow)),
+      !bulk_step() %in% c("deg", "figure_layout"), is.null(flow$approved[[key]]),
+      is.null(job()) || !job()$process$is_alive())
+    flow$skipped[[key]] <- TRUE
+    flow$step <- flow$step + 1L
+    flow$furthest <- max(flow$furthest %or% 1L, flow$step)
+    open_bulk_step(flow)
+  })
   observeEvent(input$bulk_jump, {
     flow <- req(bulk())
     nodes <- tb_flow_nodes(flow)
@@ -1434,21 +1708,26 @@ server <- function(input, output, session) {
     if (!is.null(job()) && job()$process$is_alive()) return(showNotification("请先完成或取消当前任务。", type = "warning"))
     flow$step <- index; open_bulk_step(flow)
   })
+  observeEvent(input$bulk_star, {
+    cache_collect(req(visible_job())$directory, bulk_key())
+    show_bulk_gallery("star")
+  })
   observeEvent(input$bulk_next, {
     cache_collect(req(visible_job())$directory, bulk_key())
     show_bulk_gallery("review")
   })
   observeEvent(input$bulk_gallery_continue, { removeModal(); advance_bulk() })
   reset_bulk <- function() {
+    kind <- bulk()$kind %or% "bulk"
     tb_flow_forget(app_root)
     clear_bulk_cache()
     bulk(NULL)
     rm(list = ls(bulk_jobs), envir = bulk_jobs)
     bulk_active(FALSE)
-    choose_tool("bulk")
+    choose_tool(kind)
   }
   observeEvent(input$bulk_back_setup, {
-    req(identical(bulk_step(), "pca"), is.null(job()) || !job()$process$is_alive())
+    req(bulk_step() %in% c("pca", "sc_qc"), is.null(job()) || !job()$process$is_alive())
     reset_bulk()
   })
   observeEvent(input$bulk_new, {
@@ -1538,18 +1817,19 @@ server <- function(input, output, session) {
       if (length(known)) known[1L] else ""
     }
     div(class = "ora-metric-controls",
-      h4("候选基因筛选"),
-      p(if (is.null(data)) "使用前置差异分析的结果列；上传 DEG 后会显示该文件的实际数值列。"
-        else paste("已读取 DEG 的实际列：", paste(names(data), collapse = "、"))),
+      h4("候选基因筛选", tabindex = "0",
+        `data-help` = if (is.null(data)) "上传 DEG 后可从文件的数值列中选择筛选指标。"
+          else paste("DEG 文件列：", paste(names(data), collapse = "、"))),
       selectInput("ora_filter_mode", "筛选依据",
         c("自动按可用列组合" = "auto", "显著性与变化幅度" = "both", "仅显著性" = "probability", "仅变化幅度" = "effect"),
         selected = initial$ora_filter_mode),
       selectInput("ora_p_column", "显著性列 · 原始 P / Adjusted P / FDR", c("自动识别" = "", stats::setNames(columns, columns)),
         selected = pick("ora_p_column", "probability")),
-      numericInput("padj", "所选显著性列上限", initial$padj, min = .000001, max = 1, step = .01),
+      tb_control_help("padj", numericInput("padj", "所选显著性列上限", initial$padj, min = .000001, max = 1, step = .01),
+        "可选用原始 P 值、校正后 P 值或 FDR，筛选规则以所选列为准。"),
       selectInput("ora_effect_column", "变化幅度列 · logFC", c("自动识别" = "", stats::setNames(columns, columns)),
         selected = pick("ora_effect_column", "effect")),
-      numericInput("log2fc", "变化幅度绝对值下限", initial$log2fc, min = 0, step = .1),
+      tb_control_help("log2fc", numericInput("log2fc", "变化幅度绝对值下限", initial$log2fc, min = 0, step = .1)),
       selectInput("direction", "候选基因方向", c("全部" = "all", "上调" = "up", "下调" = "down"), selected = initial$direction),
       help_note("只按显著性时不要求 logFC；只按变化幅度时不要求显著性列。上调或下调仍需要 logFC。显著性筛选时，背景优先用有效原始 P 值，没有时使用所选显著性列；仅变化模式用有效变化值。再与注释成员匹配。"))
   })
@@ -1563,8 +1843,8 @@ server <- function(input, output, session) {
     path <- mapping_path(if (selected() == "gsva") "matrix" else "deg")
     if (!nzchar(path) || !file.exists(path)) path <- mapping_path("counts")
     columns <- if (length(path) && file.exists(path)) tryCatch(names(tb_read_preview(path, n = 1)), error = function(e) character()) else character()
-    tags$details(tags$summary("基因编号与名称映射"),
-      p("稳定编号优先决定基因身份。历史别名和未证实的名称差异会记录警告；名称明确指向另一个稳定编号时中止。请先核对映射报告与原注释；确认编号可信后，可主动选择仅使用编号。该选择不修改原始文件，仍检查编号格式、物种和多重映射。"),
+    tags$details(class = "advanced-panel", `data-panel-key` = paste0(selected(), ":mapping"),
+      tags$summary("基因编号与名称映射", `data-help` = "以稳定编号识别基因，名称冲突会中止。核对报告和原注释后，可选仅使用编号；仍核验编号格式、物种与多重映射。"),
       selectInput("gene_id_column", "编号列", c("自动识别" = "", stats::setNames(columns, columns)),
         selected = isolate(input$gene_id_column) %or% ""),
       selectInput("gene_name_column", "基因名称映射列", c("自动识别" = "", "仅使用编号（确认后不使用名称校验）" = "__id_only__", stats::setNames(columns, columns)),
@@ -1575,6 +1855,7 @@ server <- function(input, output, session) {
   collect_spec <- function() {
     req(selected() != "home")
     parameters <- if (in_bulk_step()) tb_bulk_spec(bulk(), selected(), defaults)$params else defaults$params
+    parameters$parallel_workers <- tb_read_settings(app_root)$parallel_workers
     for (name in intersect(names(parameters), c(parameter_ids(), if (selected() == "figure_layout") "panel_count"))) {
       value <- input[[name]]
       if (!is.null(value)) parameters[[name]] <- value
@@ -1588,8 +1869,9 @@ server <- function(input, output, session) {
         parameters$ppi_require_edges <- TRUE
       }
     }
-    if (!selected() %in% c("pca", "deg", "volcano", "heatmap", "custom_heatmap", "manual_heatmap", tb_pathway_tools, "network") ||
+    if (!selected() %in% c("pca", "pls", "oplsda", "deg", "volcano", "heatmap", "custom_heatmap", "manual_heatmap", tb_pathway_tools, "network") ||
         (selected() == "network" && parameters$network_mode != "deg")) parameters$group_mode <- "pair"
+    if (selected() %in% tb_heatmap_tools && parameters$heatmap_input_mode != "standard") parameters$group_mode <- "pair"
     if (selected() == "heatmap" && parameters$group_mode != "pair")
       parameters$heatmap_mode <- if (parameters$group_mode == "joint") "variable" else "deg"
     style <- if (in_bulk_step()) tb_bulk_spec(bulk(), selected(), defaults)$style else defaults$style
@@ -1630,7 +1912,7 @@ server <- function(input, output, session) {
       for (key in names(spec$inputs)) if (!nzchar(spec$inputs[[key]] %or% "")) spec$inputs[[key]] <- base$inputs[[key]] %or% ""
       spec$inputs <- utils::modifyList(base$inputs, spec$inputs)
       spec$style$formats <- unique(c(spec$style$formats, "png"))
-      spec$upstream_deg <- base$upstream_deg
+      if (spec$params$group_mode != "pair") spec$upstream_deg <- base$upstream_deg
     }
     spec
   }
@@ -1639,13 +1921,12 @@ server <- function(input, output, session) {
     tryCatch({
       spec <- collect_spec()
       checks <- tb_validate_inputs(spec, app_root)
-      body <- p(paste(checks, collapse = "\n"))
+      body <- div(role = "status", paste(checks, collapse = "\n"))
       if (is.data.frame(checks)) {
         output$checks_table <- renderTable(checks, striped = TRUE)
         body <- tableOutput("checks_table")
       }
-      showModal(modalDialog(title = "输入检查", body,
-        p("检查不会执行 DESeq2、富集或绘图。"), easyClose = TRUE, footer = modalButton("关闭")))
+      showModal(modalDialog(title = "输入检查", body, easyClose = TRUE, footer = modalButton("关闭")))
     }, error = function(e) showNotification(tags$pre(tb_error_text(e, spec)), type = "error", duration = 15))
   })
   output$redraw_action <- renderUI({
@@ -1735,7 +2016,7 @@ server <- function(input, output, session) {
     div(class = paste("status-card", paste0("status-", state$status)), `data-job-id` = visible_job()$id, span(class = "status-dot"),
       div(strong(labels[[state$status]] %or% state$status),
           if (!is.null(state$error) && nzchar(state$error)) tags$pre(class = "task-error", state$error)
-          else p(paste(state$summary %or% "计算状态与日志实时更新。", collapse = " · ")),
+          else if (length(state$summary)) div(class = "status-summary", paste(state$summary, collapse = " · ")),
           if (state$status == "failed" && grepl("BW-M02", state$error %or% "", fixed = TRUE))
             actionButton("review_mapping_conflicts", "查看冲突与编号运行选项", class = "secondary-button"),
           if (state$status %in% c("queued", "running", "completed")) {
@@ -1755,7 +2036,7 @@ server <- function(input, output, session) {
     rows <- rows[rows$conflict_reason == "confirmed_cross_gene", , drop = FALSE]
     columns <- intersect(c("input_id", "input_symbol", "database_symbol", "resolved_id", "symbol_resolved_ids", "symbol_ensembl_ids"), names(rows))
     showModal(modalDialog(title = "核对基因身份", size = "l",
-      p("当前数据库将下列名称指向不同基因。请根据原始注释核实，不能仅因这些基因不显著就忽略。确认稳定编号可信后，可以不使用辅助名称列；原始文件保持原样，物种、格式与多重映射仍检查。"),
+      div(class = "field-help", role = "alert", "下列名称与稳定编号指向不同基因。核对原始注释并确认编号可信后，才选择仅使用稳定编号。"),
       div(style = "overflow-x:auto", tags$table(class = "table", tags$thead(tags$tr(lapply(columns, tags$th))),
         tags$tbody(lapply(seq_len(nrow(rows)), function(i) tags$tr(lapply(columns, function(key) tags$td(rows[[key]][i]))))))),
       footer = tagList(modalButton("保留严格校验"), actionButton("accept_primary_ids", "确认仅使用稳定编号", class = "primary-button"))))
@@ -1777,10 +2058,10 @@ server <- function(input, output, session) {
       alias_or_name_updates = "别名或名称差异", confirmed_conflicts = "确认冲突", annotated_genes = "具有所选库注释",
       candidate_genes = "按阈值选中", final_universe_genes = "最终富集背景", final_enrichment_genes = "最终参与富集")
     tags$details(class = "mapping-quality", tags$summary(paste0("基因映射质量 · ", data$mapped_genes, "/", data$input_genes,
-      "（", round(100 * data$mapped_fraction, 1), "%）")),
-      p(paste(data$species, data$source, data$version, "·", data$mode %or% "映射检查")),
-      tags$dl(lapply(intersect(names(fields), names(data)), function(key) tagList(tags$dt(fields[[key]]), tags$dd(data[[key]])))),
-      p("名称差异与未映射已逐行记录于 public_gene_mapping.csv。名称未被证实错误不代表历史名称已获证实；最终统计以稳定编号和所选筛选规则为准。"))
+      "（", round(100 * data$mapped_fraction, 1), "%）"),
+      `data-help` = "名称差异和未映射基因逐行记录于 public_gene_mapping.csv。"),
+      div(class = "mapping-source", paste(data$species, data$source, data$version, "·", data$mode %or% "映射检查")),
+      tags$dl(lapply(intersect(names(fields), names(data)), function(key) tagList(tags$dt(fields[[key]]), tags$dd(data[[key]])))))
   })
   output$result_badge <- renderUI({
     state <- visible_result()
@@ -1832,7 +2113,7 @@ server <- function(input, output, session) {
     images <- files[grepl("[.]png$", files, ignore.case = TRUE) & basename(dirname(files)) != "figure-assets"]
     if (!length(images)) {
       state <- visible_result()
-      return(div(class = "preview-empty", div(class = "empty-chart", span(), span(), span(), span()),
+      return(div(class = "preview-empty",
         h4(if (!is.null(state) && state$status == "completed") "此任务没有 PNG 预览" else "等待结果"),
         help_note(if (!is.null(state) && state$status == "completed") "差异分析请查看数据表；绘图预览需启用 PNG 导出。" else "配置参数并运行后显示结果。")))
     }
@@ -1847,6 +2128,13 @@ server <- function(input, output, session) {
       variants <- basename(dirname(images))
       names <- ifelse(variants == "pca_3d", "PCA · 三维",
         ifelse(variants == "pca_loadings", "PCA · 变量负荷", "PCA · 二维"))
+    } else if (selected() %in% c("pls", "oplsda")) {
+      labels <- c(pls_scores = "PLS · 得分图", pls_vip = "PLS · VIP 重要基因",
+        oplsda_scores = "OPLS-DA · 得分图", oplsda_splot = "OPLS-DA · S-Plot",
+        oplsda_vip = "OPLS-DA · VIP 重要基因")
+      variants <- match(tools::file_path_sans_ext(names), names(labels))
+      recognized <- !is.na(variants)
+      names[recognized] <- unname(labels[variants[recognized]])
     }
     tagList(selectInput("preview_file", "图形", stats::setNames(images, names)),
       downloadButton("download_preview", "下载当前图"),
@@ -1880,7 +2168,12 @@ server <- function(input, output, session) {
   output$data_selector <- renderUI({
     files <- completed_files()[grepl("[.]csv$", completed_files(), ignore.case = TRUE)]
     if (!length(files)) return(div(class = "empty-small", "运行完成后可查看数据表。"))
-    tagList(selectInput("data_file", "选择结果数据", stats::setNames(files, basename(files))),
+    count_files <- files[grepl("^sc_umap_L[1-3]_(counts|matrix_preview)[.]csv$", basename(files))]
+    other <- setdiff(files, count_files)
+    choices <- if (length(count_files)) list("Count 阅读框" = stats::setNames(count_files, basename(count_files)),
+      "其他数据表" = stats::setNames(other, basename(other))) else stats::setNames(files, basename(files))
+    tagList(selectInput("data_file", if (length(count_files)) "选择 Count 阅读框或结果数据" else "选择结果数据",
+      choices, selected = c(count_files, other)[1L]),
       help_note("为便于浏览，界面最多显示前 200 行，这不表示分析只用了这些行。下载所选文件或整个结果包可以取得完整数据，保留表头便于后续复核。"))
   })
   output$data_preview <- renderTable({
@@ -1927,7 +2220,7 @@ server <- function(input, output, session) {
     filename = function() tb_archive_name(req(visible_job())$directory, basename(project_folder())),
     content = function(file) {
       req(visible_result()$status == "completed")
-      tb_zip_results(visible_job()$directory, file)
+      tb_zip_results(visible_job()$directory, file, include_reproduce = tb_read_settings(app_root)$include_reproduce)
     }, contentType = "application/zip")
   output$download_recipe <- downloadHandler(
     filename = function() paste0("reproduce-", last_spec()$tool, ".R"),
@@ -1973,6 +2266,93 @@ server <- function(input, output, session) {
     history_tick()
     tb_list_runs(app_root)
   })
+  acknowledge_route <- function(kind, nonce, run_id = NULL) {
+    session$sendCustomMessage("platform-route-consumed",
+      list(kind = kind, nonce = nonce, feature = selected(), runId = run_id))
+  }
+
+  issue_projects <- reactiveVal(NULL)
+  issue_feedback <- reactiveVal(NULL)
+  open_issue_report <- function() {
+    history_tick(history_tick() + 1L)
+    runs <- head(history(), 30L)
+    issue_projects(runs)
+    issue_feedback(NULL)
+    titles <- catalog$title[match(runs$tool, catalog$id)]
+    titles[is.na(titles)] <- runs$tool[is.na(titles)]
+    projects <- if (nrow(runs)) stats::setNames(runs$id, paste(titles, runs$created, runs$id, sep = " · "))
+    showModal(modalDialog(title = "提交报错", size = "l", easyClose = TRUE,
+      div(class = "issue-report",
+        selectInput("issue_project", "关联项目（非必选）",
+          c("不指定 / 通用问题" = "", projects), selectize = FALSE, width = "100%"),
+        selectInput("issue_category", "错误类别（必选）",
+          c("请选择错误类别（必选）…" = "", stats::setNames(names(TB_ISSUE_CATEGORIES), TB_ISSUE_CATEGORIES)),
+          selectize = FALSE, width = "100%"),
+        textInput("issue_title", "问题摘要（选填）", width = "100%"),
+        textAreaInput("issue_description", "问题描述（必选）", rows = 5, width = "100%"),
+        checkboxInput("issue_diagnostics", "附带运行环境摘要", value = TRUE),
+        p(class = "issue-note", "请从描述中移除个人信息、研究数据和凭据。"),
+        uiOutput("issue_feedback", `aria-live` = "polite")),
+      footer = tagList(modalButton("关闭"), actionButton("issue_report_submit", "提交报错", class = "primary-button"))))
+  }
+  output$issue_feedback <- renderUI({
+    feedback <- req(issue_feedback())
+    if (isTRUE(feedback$ok)) {
+      return(div(class = "issue-feedback issue-feedback-success", role = "status",
+        strong("GitHub Issue 已创建。"),
+        tags$a(href = feedback$html_url, target = "_blank", rel = "noopener noreferrer",
+          "查看 GitHub Issue", paste0("#", feedback$number))))
+    }
+    div(class = paste("issue-feedback", if (isFALSE(feedback$authenticated)) "issue-feedback-info" else "issue-feedback-error"),
+      if (isFALSE(feedback$authenticated) && !is.null(feedback$md_path)) tagList(
+        p("GitHub 不允许非登录用户匿名调用 API 提交 Issue。"),
+        p("反馈已保存在本地。请打开预填链接，在 GitHub 登录并提交。")
+      ) else p(feedback$message),
+      if (!is.null(feedback$md_path)) div(class = "issue-note",
+        span("本地归档"), tags$code(feedback$md_path)),
+      if (!is.null(feedback$issue_url)) tagList(
+        div(class = "issue-actions",
+          tags$button(type = "button", class = "secondary-button issue-copy-button",
+            `data-copy-issue` = "", "复制 Issue Markdown 内容"),
+          tags$a(href = feedback$issue_url, target = "_blank", rel = "noopener noreferrer",
+            class = "secondary-button", "在 GitHub 页面中预填提交")),
+        tags$textarea(id = "issue_markdown", readonly = "readonly", hidden = "hidden",
+          `aria-label` = "Issue Markdown 内容", feedback$body),
+        tags$span(class = "issue-note", id = "issue_copy_status", role = "status")))
+  })
+  observeEvent(input$issue_report_submit, {
+    if (isTRUE(issue_feedback()$ok)) return()
+    keep_disabled <- FALSE
+    on.exit(session$sendCustomMessage("issue-report-finished", list(completed = keep_disabled)))
+    category <- input$issue_category %or% ""
+    description <- input$issue_description %or% ""
+    if (!category %in% names(TB_ISSUE_CATEGORIES) || !nzchar(trimws(description, whitespace = "[\\h\\v]"))) {
+      invalid_category <- !category %in% names(TB_ISSUE_CATEGORIES)
+      issue_feedback(list(message = if (invalid_category) "请选择错误类别。" else "请填写问题描述。"))
+      session$sendCustomMessage("runtime-focus", if (invalid_category) "issue_category" else "issue_description")
+      return()
+    }
+    runs <- issue_projects()
+    project <- match(input$issue_project %or% "", runs$id)
+    project_row <- if (!is.na(project)) runs[project, , drop = FALSE]
+    tryCatch({
+      payload <- tb_format_issue_payload(category, description, project_row, input$issue_title %or% "",
+        include_diag = isTRUE(input$issue_diagnostics), root = app_root)
+      submission <- tb_submit_github_issue(payload, token = tb_read_settings(app_root)$github_token)
+      issue_feedback(submission)
+      keep_disabled <- isTRUE(submission$ok)
+    }, error = function(e) issue_feedback(list(message = "无法准备报错内容。请检查本地归档目录是否可写。")))
+  })
+  observeEvent(input$platform_action, {
+    request <- input$platform_action
+    switch(request$action,
+      check_updates = {
+        settings_actions$open_settings(selected = "R 软件包")
+        settings_actions$check_packages()
+      },
+      report_issue = open_issue_report())
+    acknowledge_route("action", request$nonce)
+  }, priority = -1)
   pending_delete <- reactiveVal(NULL)
   history_ui <- function(modal = FALSE) {
     runs <- history()
@@ -1990,7 +2370,10 @@ server <- function(input, output, session) {
         key <- paste0(if (modal) "history_zip_" else "recent_zip_", gsub("-", "_", runs$id[i]))
         output[[key]] <- downloadHandler(
           filename = function() tb_archive_name(path, basename(project_folder())),
-          content = function(file) { req(dir.exists(path)); tb_zip_outputs(path, file) },
+          content = function(file) {
+            req(dir.exists(path))
+            tb_zip_outputs(path, file, include_reproduce = tb_read_settings(app_root)$include_reproduce)
+          },
           contentType = "application/zip")
         downloadLink(key, "快速导出", class = "small-button")
       }
@@ -2020,7 +2403,7 @@ server <- function(input, output, session) {
     runs <- history()
     req(input$history_delete %in% runs$directory)
     pending_delete(input$history_delete)
-    showModal(modalDialog(title = "删除任务", p("删除任务 ", basename(input$history_delete), " 及其本地输出和输入快照？"),
+    showModal(modalDialog(title = "删除任务", div("删除任务 ", basename(input$history_delete), " 及其本地输出和输入快照？"),
       footer = tagList(modalButton("取消"), actionButton("history_delete_confirm", "确认删除"))))
   })
   observeEvent(input$history_delete_confirm, {
@@ -2044,26 +2427,47 @@ server <- function(input, output, session) {
     pending_delete(NULL)
     removeModal()
   })
-  observeEvent(input$history_run, {
-    # 只允许从服务端生成的任务记录选择路径。
-    runs <- history()
-    req(input$history_run %in% runs$directory)
-    directory <- input$history_run
+  open_history_run <- function(row) {
+    directory <- row$directory
     existing <- job()
-    if (!is.null(existing) && existing$process$is_alive()) {
+    if (!is.null(existing) && !identical(existing$directory, directory) && existing$process$is_alive()) {
       showNotification("请等待当前任务完成后再查看其他记录。", type = "warning")
-      return()
+      return(FALSE)
     }
-    row <- runs[runs$directory == directory, , drop = FALSE][1, ]
+    if (!row$tool %in% catalog$id) {
+      showNotification("当前工作站无法打开此任务所属的工具。", type = "warning")
+      return(FALSE)
+    }
     # 同一服务中仍在运行的历史任务保留真实进程句柄；查看不会启动新任务。
     stopped <- list(is_alive = function() FALSE)
-    live <- if (exists("tb_lookup_job", mode = "function")) tb_lookup_job(directory) else NULL
+    live <- tb_lookup_job(directory)
     restored <- live %or% list(process = stopped, directory = directory, id = row$id)
     restored$tool <- row$tool
     bulk_active(FALSE)
-    if (row$tool %in% catalog$id) choose_tool(row$tool)
+    choose_tool(row$tool)
     restore_job(restored)
-    removeModal()
+    updateTabsetPanel(session, "result_tab",
+      selected = if (result()$status %in% c("queued", "running", "failed")) "运行日志" else "图形预览")
+    TRUE
+  }
+  observeEvent(input$history_run, {
+    runs <- history()
+    index <- match(input$history_run, runs$directory)
+    req(!is.na(index))
+    if (open_history_run(runs[index, , drop = FALSE])) removeModal()
+  })
+  observeEvent(input$platform_run, {
+    request <- input$platform_run
+    run_id <- NULL
+    on.exit(acknowledge_route("run", request$nonce, run_id))
+    history_tick(history_tick() + 1L)
+    runs <- history()
+    index <- match(request$id %or% "", runs$id)
+    if (is.na(index)) {
+      showNotification("未找到此任务。", type = "warning")
+    } else if (open_history_run(runs[index, , drop = FALSE])) {
+      run_id <- runs$id[index]
+    }
   })
   session$onSessionEnded(function() {
     .tb_task_views[[session$token]] <- NULL

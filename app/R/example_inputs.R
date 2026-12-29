@@ -22,7 +22,7 @@ tb_zip_example <- function(root, dataset, file) {
 }
 
 tb_example_dataset <- function(root, tool, species) {
-  counts <- tool %in% c("bulk", "pca", "deg", "volcano", "heatmap", "custom_heatmap", tb_pathway_tools)
+  counts <- tool %in% c("bulk", "pca", "pls", "oplsda", "deg", "volcano", "heatmap", "custom_heatmap", tb_pathway_tools)
   matrix <- tool %in% c("matrix_pca", "matrix_heatmap", "immune")
   preset <- if (counts) "human" else if (matrix) species else "synthetic"
   file <- if (counts) "counts.tsv" else "matrix.tsv"

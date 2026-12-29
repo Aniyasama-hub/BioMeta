@@ -1,7 +1,7 @@
 # 计算层仅由独立 worker 调用；重用项目模块，不在界面线程执行分析。
 tb_engine <- function(root) {
   environment <- new.env(parent = globalenv())
-  for (file in c("core.R", "gene_mapping.R", "pathway_options.R", "analysis.R", "prepare.R", "pathways.R", "ppi_prepare.R", "plots.R")) {
+  for (file in c("core.R", "rust_bridge.R", "gene_mapping.R", "pathway_options.R", "analysis.R", "prepare.R", "pathways.R", "ppi_prepare.R", "plots.R", "multivariate.R")) {
     sys.source(file.path(root, "R", file), envir = environment)
   }
   require_packages <- environment$require_packages
@@ -87,6 +87,7 @@ tb_config <- function(spec, root, directory, engine, with_samples = TRUE) {
   cfg$pathways$ora_padj <- p$ora_fdr
   cfg$pathways$ora_metric <- p$ora_result_metric
   cfg$pathways$gsea_padj <- p$padj
+  cfg$pathways$parallel_workers <- p$parallel_workers
   cfg$pathways$ppi_edges <- spec$inputs$edges
   cfg$pathways$ppi_score <- p$ppi_score
   cfg$pathways$ppi_score_scale <- p$network_score_scale
@@ -328,7 +329,7 @@ tb_legacy_heatmap <- function(spec, cfg, analysis, root, directory, engine) {
     table <- cbind(deg, as.data.frame(raw, check.names = FALSE))
     expression_path <- file.path(directory, "inputs", "manual_expression.csv")
     engine$write_table(table, expression_path)
-    if (nzchar(spec$inputs$matrix)) {
+    if (nzchar(spec$inputs$matrix) && tb_use_processed(spec)) {
       overrides$normalization_method <- "none"
       overrides$min_total_count <- -Inf
     }
@@ -347,9 +348,9 @@ tb_legacy_heatmap <- function(spec, cfg, analysis, root, directory, engine) {
   tb_run_legacy(source, overrides, normalize_counts = spec$tool == "custom_heatmap")
 }
 
-tb_read_matrix <- function(path, parameters) tb_with_input(path, {
+tb_read_matrix <- function(path, parameters, min_rows = 2L) tb_with_input(path, {
   table <- tb_read_preview(path, n = -1)
-  if (ncol(table) < 3 || nrow(table) < 2) stop("矩阵至少需要一个 ID 列、两个数值列和两行。")
+  if (ncol(table) < 3 || nrow(table) < min_rows) stop("矩阵需要一个 ID 列、至少两个数值列和至少 ", min_rows, " 行。")
   ids <- as.character(table[[1]])
   if (anyNA(ids) || any(!nzchar(ids)) || anyDuplicated(ids)) stop("矩阵首列 ID 必须非空且唯一。")
   matrix <- as.matrix(table[, -1, drop = FALSE])
@@ -364,19 +365,40 @@ tb_read_matrix <- function(path, parameters) tb_with_input(path, {
 })
 
 tb_matrix_bundle <- function(spec, engine) {
-  matrix <- tb_read_matrix(spec$inputs$matrix, spec$params)
+  selected <- tb_selected_matrix(spec)
+  matrix <- tb_read_matrix(spec$inputs$matrix, spec$params, min_rows = if (selected) 1L else 2L)
   metadata <- data.frame(sample_id = colnames(matrix), condition = "Samples", batch = "not_applicable",
                          row.names = colnames(matrix))
   if (isTRUE(spec$params$matrix_use_groups) && nzchar(spec$inputs$groups)) {
     groups <- tb_read_preview(spec$inputs$groups, n = -1)
-    id_column <- intersect(c("Sample", "source_sample_id", "sample_id"), names(groups))[1]
-    group_column <- intersect(c("Group", "condition"), names(groups))[1]
+    id_columns <- intersect(c("Sample", "source_sample_id", "sample_id", "cell_id"), names(groups))
+    valid_id <- vapply(id_columns, function(column)
+      !anyDuplicated(groups[[column]]) && all(colnames(matrix) %in% groups[[column]]), logical(1))
+    id_column <- c(id_columns[valid_id], id_columns)[1L]
+    group_column <- intersect(c("Group", "condition", "group", "cluster", "sample"), names(groups))[1]
+    if (is.na(group_column) && identical(id_column, "cell_id")) {
+      groups$Group <- "Cells"
+      group_column <- "Group"
+    }
     if (is.na(id_column) || is.na(group_column)) tb_fail("BW-I03", "分组表需含 Sample/Group 或 sample_id/condition。", spec$inputs$groups)
     if (anyDuplicated(groups[[id_column]]) || !all(colnames(matrix) %in% groups[[id_column]])) tb_fail("BW-I04", "分组表必须唯一覆盖全部矩阵样本。",
       c(spec$inputs$groups, spec$inputs$matrix), "核对两张表的样本名称及分组表中的重复记录。")
     metadata$condition <- groups[[group_column]][match(colnames(matrix), groups[[id_column]])]
   }
   genes <- data.frame(gene_id = rownames(matrix), gene_name = rownames(matrix), row.names = rownames(matrix))
+  if (selected && "deg" %in% tb_active_inputs(spec)) {
+    raw <- tb_read_preview(spec$inputs$deg, n = -1)
+    deg <- tb_resolve_gene_columns(raw, spec$params)
+    idx <- match(rownames(matrix), deg$gene_id)
+    if (spec$params$heatmap_input_mode == "prefiltered") {
+      ids <- deg$gene_id
+      if (!all(ids %in% rownames(matrix))) stop("筛选后 DEG 的部分基因在矩阵中不存在。")
+    } else ids <- rownames(matrix)[!is.na(idx)]
+    matched <- !is.na(idx) & !is.na(deg$gene_name[idx]) & nzchar(deg$gene_name[idx])
+    genes$gene_name[matched] <- deg$gene_name[idx[matched]]
+    matrix <- matrix[ids, , drop = FALSE]
+    genes <- genes[ids, , drop = FALSE]
+  }
   analysis <- list(vst = matrix, genes = genes, samples = metadata)
   selection <- list(use_batch_visualization = FALSE, pca_top_genes = nrow(matrix),
                       pca_scale = spec$params$pca_scale, heatmap_mode = "variable",
@@ -384,9 +406,14 @@ tb_matrix_bundle <- function(spec, engine) {
                       cluster_rows = spec$params$cluster_rows, cluster_columns = spec$params$cluster_columns,
                       distance = spec$params$distance, linkage = spec$params$linkage,
                       column_cluster_mode = spec$params$column_cluster_mode, sanitize_genes = FALSE)
+  if (selected) {
+    selection$heatmap_mode <- if (spec$params$heatmap_input_mode == "targets") "custom" else "all"
+    selection$target_genes <- spec$inputs$targets
+    selection$prefer_target_id <- TRUE
+  }
   bundle <- engine$prepare_bundle(analysis, list(selection = selection),
                                    if (spec$tool == "matrix_pca") "pca" else "heatmap")
-  if (spec$tool == "matrix_heatmap") {
+  if (spec$tool == "matrix_heatmap" || selected) {
     bundle$extras$matrix_units <- if (spec$params$row_scale) "row_zscore" else spec$params$matrix_transform
     if (!isTRUE(spec$params$matrix_use_groups)) bundle$extras$sample_annotation <- NULL
   }
@@ -453,6 +480,116 @@ tb_network_matrices <- function(analysis, pathways, output, engine, dense_node_l
   engine$write_table(data.frame(gene_id = ids, 1L * (weighted > 0), check.names = FALSE), file.path(output, "ppi_binary_matrix.csv"))
 }
 
+tb_bulk_qc_pca <- function(spec, cfg, engine, output) {
+  samples <- tb_samples(spec$inputs$groups, spec$params)
+  imported <- engine$import_dataset(cfg, samples)
+  counts <- imported$counts
+  library <- colSums(counts)
+  detected <- colSums(counts > 0)
+  low <- function(values) ave(values, samples$condition, FUN = function(x) {
+    spread <- stats::mad(x)
+    as.numeric(length(x) >= 3L & spread > 0 & x < stats::median(x) - 3 * spread)
+  }) > 0
+  qc <- data.frame(sample_id = samples$source_sample_id, group = samples$condition,
+    library_size = library, detected_genes = detected,
+    outlier_flag = library == 0 | low(library) | low(detected))
+  if ("outlier_flag" %in% names(samples)) qc$source_outlier_flag <- samples$outlier_flag
+  engine$write_table(qc, file.path(output, "sample_qc.csv"))
+  engine$write_table(samples, file.path(output, "sample_mapping.csv"))
+  if (length(library) < 2L || any(library == 0)) stop("PCA 需要至少两个非空文库；请查看样本质控表。")
+  rownames(samples) <- samples$sample_id
+  log_cpm <- log2(1 + sweep(counts, 2L, library, "/") * 1e6)
+  cfg$selection$use_batch_visualization <- FALSE
+  engine$prepare_bundle(list(vst = log_cpm, samples = samples), cfg, "pca")
+}
+
+tb_sc_deg <- function(spec, root, directory, engine) {
+  p <- spec$params
+  counts <- tb_read_matrix(spec$inputs$counts, list(matrix_transform = "none"), min_rows = 1L)
+  if (any(counts < 0 | counts != floor(counts))) stop("单细胞差异分析需要非负整数计数。")
+  meta <- tb_read_preview(spec$inputs$groups, n = -1L)
+  cell_ids <- as.character(meta$cell_id %||% meta[[1L]])
+  rows <- match(colnames(counts), cell_ids)
+  if (anyNA(rows) || anyDuplicated(cell_ids)) stop("细胞元数据须唯一覆盖计数矩阵的细胞 ID。")
+  meta <- meta[rows, , drop = FALSE]
+  groups <- tb_sc_group_values(meta, p$sc_deg_group_by)
+  levels <- c(p$control, p$treatment)
+  if (length(unique(levels)) != 2L || !all(levels %in% groups)) stop("请选择有效的单细胞对照组与实验组。")
+  keep <- groups %in% levels
+  counts <- counts[, keep, drop = FALSE]
+  groups <- groups[keep]
+  meta <- meta[keep, , drop = FALSE]
+  output <- file.path(directory, "outputs")
+  if (p$sc_deg_method == "pseudobulk") {
+    sample <- meta$sample %||% meta$sample_id
+    if (is.null(sample) || anyNA(sample) || any(!nzchar(trimws(sample)))) stop("伪批量 DESeq2 需要每个细胞的生物样本 ID。")
+    sample <- trimws(as.character(sample))
+    replicate_groups <- unique(data.frame(sample = sample, condition = groups))
+    if (anyDuplicated(replicate_groups$sample) || any(table(factor(replicate_groups$condition, levels)) < 2L))
+      stop("伪批量 DESeq2 需要每组至少两个独立生物样本，每个样本只对应一个比较组。")
+    pseudobulk <- t(rowsum(t(counts), sample, reorder = FALSE))
+    idx <- match(colnames(pseudobulk), replicate_groups$sample)
+    samples <- data.frame(sample_id = paste0("PB", seq_along(idx)), source_sample_id = colnames(pseudobulk),
+      condition = replicate_groups$condition[idx])
+    if ("batch" %in% names(meta)) {
+      batches <- unique(data.frame(sample = sample, batch = meta$batch))
+      if (isTRUE(p$use_batch) && (anyDuplicated(batches$sample) || anyNA(batches$batch) ||
+          any(!nzchar(trimws(batches$batch))))) stop("批次建模需要每个生物样本对应一个有效批次。")
+      if (!anyDuplicated(batches$sample) && !anyNA(batches$batch) && all(nzchar(trimws(batches$batch))))
+        samples$batch <- batches$batch[match(samples$source_sample_id, batches$sample)]
+    } else if (isTRUE(p$use_batch)) stop("批次建模需要细胞元数据中的 batch 列。")
+    for (key in trimws(strsplit(p$covariates, ",", fixed = TRUE)[[1L]])) {
+      if (!nzchar(key) || key %in% names(samples)) next
+      if (!key %in% names(meta)) stop("细胞元数据缺少协变量：", key)
+      covariate <- unique(data.frame(sample = sample, value = meta[[key]]))
+      if (anyDuplicated(covariate$sample) || anyNA(covariate$value)) stop("每个生物样本需要唯一的协变量值：", key)
+      samples[[key]] <- covariate$value[match(samples$source_sample_id, covariate$sample)]
+    }
+    spec$inputs$counts <- file.path(output, "sc_pseudobulk_counts.csv")
+    spec$inputs$groups <- file.path(output, "sc_pseudobulk_samples.csv")
+    engine$write_table(data.frame(gene_id = rownames(pseudobulk), pseudobulk, check.names = FALSE), spec$inputs$counts)
+    engine$write_table(samples, spec$inputs$groups)
+    dir.create(file.path(directory, "inputs"), showWarnings = FALSE)
+    cfg <- tb_config(spec, root, directory, engine)
+    analysis <- tb_model(cfg, engine, root, directory)
+  } else {
+    if (isTRUE(p$use_batch) || nzchar(trimws(p$covariates))) stop("细胞组 Wilcoxon 使用两组检验。批次建模和协变量适用于伪批量 DESeq2。")
+    treated <- groups == p$treatment
+    if (sum(treated) < 2L || sum(!treated) < 2L) stop("Wilcoxon 比较需要每组至少两个细胞。")
+    library <- colSums(counts)
+    if (any(library <= 0)) stop("请先过滤零计数细胞。")
+    norm <- sweep(counts, 2L, library, "/") * 1e4
+    expression <- log1p(norm)
+    tested <- rowSums(counts >= p$min_count & counts > 0) >= p$min_samples
+    if (!any(tested)) stop("当前计数下限与最少观测数未保留可比较的基因。")
+    tests <- t(vapply(which(tested), function(i) {
+      values <- expression[i, ]
+      if (all(values == values[1L])) return(c(stat = 0, pvalue = 1))
+      fit <- stats::wilcox.test(values[treated], values[!treated], exact = FALSE)
+      direction <- sign(unname(fit$statistic) - sum(treated) * sum(!treated) / 2)
+      c(stat = direction * stats::qnorm(max(fit$p.value / 2, .Machine$double.xmin), lower.tail = FALSE),
+        pvalue = fit$p.value)
+    }, numeric(2)))
+    ids <- rownames(counts)[tested]
+    deg <- data.frame(gene_id = ids, gene_name = ids, baseMean = rowMeans(norm[tested, , drop = FALSE]),
+      log2FoldChange = log2((rowMeans(norm[tested, treated, drop = FALSE]) + 1) /
+        (rowMeans(norm[tested, !treated, drop = FALSE]) + 1)), tests,
+      padj = stats::p.adjust(tests[, "pvalue"], "BH"))
+    samples <- data.frame(sample_id = colnames(counts), source_sample_id = colnames(counts), condition = groups)
+    engine$write_table(samples, file.path(output, "sample_mapping.csv"))
+    cfg <- tb_config(spec, root, directory, engine, with_samples = FALSE)
+    analysis <- list(deg = deg, counts = counts, vst = expression)
+  }
+  engine$write_table(data.frame(method = p$sc_deg_method, group_by = p$sc_deg_group_by,
+    control = p$control, treatment = p$treatment, expression_transform =
+      if (p$sc_deg_method == "pseudobulk") "DESeq2 VST" else "log1p(counts per 10000)"),
+    file.path(output, "sc_deg_method.csv"))
+  tb_selection_output(analysis, cfg, directory, engine, make_pie = TRUE, style = spec$style)
+  engine$write_table(data.frame(gene_id = rownames(analysis$vst), analysis$vst, check.names = FALSE),
+    file.path(output, "vst.csv"))
+  cfg
+}
+
 tb_run_request <- function(spec, root, directory) {
   spec <- tb_normalize_spec(spec, root)
   tb_validate_inputs(spec, root)
@@ -462,6 +599,8 @@ tb_run_request <- function(spec, root, directory) {
     spec$params$model_groups <- plan$groups
     spec$params$control <- plan$groups[1L]
     spec$params$treatment <- plan$groups[2L]
+  } else if (spec$tool %in% c("pls", "oplsda")) {
+    spec$params$model_groups <- character()
   }
   engine <- tb_engine(root)
   engine$require_packages(c("jsonlite", "digest"))
@@ -472,7 +611,18 @@ tb_run_request <- function(spec, root, directory) {
   bundle <- NULL
   cfg <- NULL
   map_failures <- 0L
-  if (spec$tool == "figure_layout") {
+  if (spec$tool == "wgcna") {
+    bundle <- tb_wgcna_bundle(spec, engine, output)
+  } else if (spec$tool == "sc_cellcomm") {
+    bundle <- tb_cellcomm_bundle(spec, engine, output)
+  } else if (spec$tool %in% tb_sc_tools) {
+    bundle <- tb_sc_bundle(spec, engine, output)
+  } else if (spec$tool == "pca" && isTRUE(spec$params$bulk_qc_pca)) {
+    cfg <- tb_config(spec, root, directory, engine)
+    bundle <- tb_bulk_qc_pca(spec, cfg, engine, output)
+  } else if (spec$tool == "deg" && isTRUE(spec$params$sc_workflow_deg)) {
+    cfg <- tb_sc_deg(spec, root, directory, engine)
+  } else if (spec$tool == "figure_layout") {
     bundle <- tb_prepare_figure(spec)
     if (!is.null(spec$bulk_review)) engine$write_manifest(spec$bulk_review, file.path(output, "bulk_review.json"))
   } else if (spec$tool %in% tb_general_tools) {
@@ -481,7 +631,7 @@ tb_run_request <- function(spec, root, directory) {
     bundle <- tb_immune_bundle(spec, engine, output, root)
   } else if (spec$tool == "circos") {
     bundle <- tb_prepare_circos(spec, output, engine)
-  } else if (spec$tool %in% c("matrix_pca", "matrix_heatmap")) {
+  } else if (spec$tool %in% c("matrix_pca", "matrix_heatmap") || tb_selected_matrix(spec)) {
     bundle <- tb_matrix_bundle(spec, engine)
   } else if (spec$tool == "network" && spec$params$network_mode == "files") {
     bundle <- tb_with_input(c(spec$inputs$nodes, spec$inputs$edges), tb_import_network(spec, output), "BW-I04")
@@ -520,6 +670,8 @@ tb_run_request <- function(spec, root, directory) {
       if (!spec$params$row_scale) bundle$extras$matrix_units <- "Expression"
     } else if (spec$tool == "manual_heatmap" || (spec$tool == "heatmap" && spec$params$heatmap_kind == "annotated")) {
       bundle <- tb_annotated_heatmap(spec, cfg, analysis, root, directory, engine)
+    } else if (spec$tool %in% c("pls", "oplsda")) {
+      bundle <- engine$tb_multivariate_bundle(analysis, spec)
     } else if (spec$tool != "deg") {
       type <- switch(spec$tool, pca = "pca", volcano = "volcano", heatmap = "heatmap",
                        go = "enrichment", kegg = "enrichment", gsea = "gsea", gsva = "gsva", network = "network")
@@ -620,4 +772,372 @@ tb_run_request <- function(spec, root, directory) {
   tb_status_write(directory, "completed", 100, summary)
   tb_save_result_copy(root, directory)
   invisible(output)
+}
+
+tb_sc_groups <- function(meta, fields) {
+  for (field in intersect(fields, names(meta))) {
+    value <- trimws(as.character(meta[[field]]))
+    missing <- is.na(value) | !nzchar(value)
+    if (!all(missing)) {
+      value[missing] <- "Unassigned"
+      return(list(field = field, value = value))
+    }
+  }
+  list(field = "", value = rep("All", nrow(meta)))
+}
+
+tb_sc_qc_metrics <- function(x, meta, p, strata) {
+  rqc <- if (exists("tb_rust_qc_matrix_counts", mode = "function")) tb_rust_qc_matrix_counts(x) else NULL
+  if (!is.null(rqc) && nrow(rqc$samples) == ncol(x) && identical(rqc$samples$sample_id, colnames(x))) {
+    meta$genes <- rqc$samples$genes_detected
+    meta$umi <- rqc$samples$library_size
+    meta$mt_pct <- rqc$samples$mt_pct
+  } else {
+    meta$genes <- colSums(x > 0)
+    meta$umi <- colSums(x)
+    mt <- grepl("^MT-", rownames(x), ignore.case = TRUE)
+    meta$mt_pct <- 100 * colSums(x[mt, , drop = FALSE]) / pmax(meta$umi, .Machine$double.eps)
+  }
+  meta$empty_droplet_flag <- meta$umi == 0
+  meta$qc_outlier_flag <- meta$empty_droplet_flag | meta$genes < p$min_genes |
+    meta$umi < p$min_umi | meta$mt_pct > p$max_mt_pct
+  if (p$max_genes > 0) meta$qc_outlier_flag <- meta$qc_outlier_flag | meta$genes > p$max_genes
+  if (p$sc_qc_method == "MAD") {
+    outside <- function(z, lower = TRUE) {
+      center <- stats::median(z)
+      spread <- 3 * stats::mad(z)
+      spread > 0 & (z > center + spread | (lower & z < center - spread))
+    }
+    for (i in split(seq_len(nrow(meta)), strata)) {
+      if (length(i) < 3L) next
+      meta$qc_outlier_flag[i] <- meta$qc_outlier_flag[i] |
+        outside(log1p(meta$genes[i])) | outside(log1p(meta$umi[i])) | outside(meta$mt_pct[i], lower = FALSE)
+    }
+  }
+  meta
+}
+
+tb_sc_log_normalize <- function(x) {
+  log1p(sweep(x, 2, pmax(colSums(x), .Machine$double.eps), "/") * 1e4)
+}
+
+tb_sc_variable_genes <- function(x, limit = 2000L) {
+  variance <- apply(x, 1L, stats::var)
+  head(order(variance, decreasing = TRUE), min(limit, sum(variance > 0, na.rm = TRUE)))
+}
+
+# Estimate the proportion of artificial doublets among a cell's neighbors.
+tb_sc_pann <- function(x) {
+  n <- ncol(x)
+  if (n < 3L) return(rep(NA_real_, n))
+  n_simulated <- ceiling(n / 3)
+  first <- sample.int(n, n_simulated, replace = TRUE)
+  offset <- sample.int(n - 1L, n_simulated, replace = TRUE)
+  second <- (first - 1L + offset) %% n + 1L
+  features <- tb_sc_variable_genes(tb_sc_log_normalize(x), limit = 1000L)
+  if (!length(features)) return(rep(NA_real_, n))
+  selected <- x[features, , drop = FALSE]
+  simulated <- selected[, first, drop = FALSE] + selected[, second, drop = FALSE]
+  # Normalize retained features using the full real/simulated library size.
+  library <- colSums(x)
+  merged <- cbind(selected, simulated)
+  scale <- 1e4 / c(library, library[first] + library[second])
+  pcs <- stats::prcomp(t(log1p(sweep(merged, 2L, scale, "*"))), rank. = min(20L, length(features)))$x
+  k <- min(30L, max(2L, floor(sqrt(n))))
+  squared_norm <- rowSums(pcs^2)
+  score <- numeric(n)
+  block <- max(1L, min(512L, floor(8e5 / nrow(pcs))))
+  for (start in seq.int(1L, n, by = block)) {
+    index <- start:min(n, start + block - 1L)
+    # Omit the query norm, a constant for all of its comparisons.
+    distance <- sweep(-2 * tcrossprod(pcs[index, , drop = FALSE], pcs), 2L, squared_norm, "+")
+    distance[cbind(seq_along(index), index)] <- Inf
+    score[index] <- apply(distance, 1L, function(d) mean(head(order(d), k) > n))
+  }
+  score
+}
+
+tb_sc_qc_bundle <- function(tool, x, meta, p, write, engine) {
+  cohorts <- tb_sc_groups(meta, c("cohort", "sample", "batch"))
+  capture <- tb_sc_groups(meta, c("sample", "batch", "cohort"))
+  cohort <- if (p$sc_cohort_mode == "multi") cohorts$value else rep("All", nrow(meta))
+  if (tool == "sc_qc" && p$sc_cohort_mode == "multi" && !nzchar(cohorts$field))
+    stop("多队列质控需要包含 cohort、sample 或 batch 的细胞元数据表。")
+  strata <- if (tool == "sc_qc") cohort else capture$value
+  qc <- tb_sc_qc_metrics(x, meta, p, strata)
+  qc$qc_cohort <- strata
+  if (tool == "sc_qc") {
+    qc$retained <- TRUE
+    summary <- do.call(rbind, lapply(split(seq_len(nrow(qc)), cohort), function(i) {
+      data.frame(cohort = cohort[i[1L]], group_column = if (p$sc_cohort_mode == "multi") cohorts$field else "",
+        cells = length(i), library_size = sum(qc$umi[i]), median_umi = stats::median(qc$umi[i]),
+        median_detected_genes = stats::median(qc$genes[i]), median_mt_pct = stats::median(qc$mt_pct[i]),
+        empty_droplet_pct = 100 * mean(qc$empty_droplet_flag[i]), low_quality_pct = 100 * mean(qc$qc_outlier_flag[i]))
+    }))
+    write(qc, "sc_qc_statistics")
+    write(summary, "sc_cohort_summary")
+    batches <- tb_sc_groups(meta, c("batch", "sample", "cohort"))
+    distribution <- as.data.frame(table(cohort = cohort, batch = batches$value), responseName = "cells")
+    return(list(type = tool, data = qc, extras = list(distribution = distribution)))
+  }
+  qc$doublet_score <- NA_real_
+  qc$doublet_flag <- FALSE
+  eligible <- which(!qc$qc_outlier_flag)
+  if (length(eligible) < 3L) stop("低质量细胞过滤后不足三个细胞，请调整质控阈值。")
+  if (p$sc_doublet_method == "pANN_kNN") {
+    for (i in split(eligible, capture$value[eligible])) {
+      score <- tb_sc_pann(x[, i, drop = FALSE])
+      qc$doublet_score[i] <- score
+      candidates <- which(is.finite(score) & score > 0)
+      ranked <- candidates[order(-score[candidates], -qc$umi[i[candidates]], qc$cell_id[i[candidates]])]
+      qc$doublet_flag[i[head(ranked, round(length(i) * p$sc_doublet_rate))]] <- TRUE
+    }
+  } else if (p$sc_doublet_method == "scDblFinder" && p$sc_doublet_rate > 0) {
+    engine$require_packages(c("scDblFinder", "SingleCellExperiment"))
+    sce <- SingleCellExperiment::SingleCellExperiment(assays = list(counts = x[, eligible, drop = FALSE]))
+    fitted <- scDblFinder::scDblFinder(sce, samples = factor(capture$value[eligible]),
+      dbr = p$sc_doublet_rate, verbose = FALSE)
+    qc$doublet_score[eligible] <- fitted$scDblFinder.score
+    qc$doublet_flag[eligible] <- fitted$scDblFinder.class == "doublet"
+  }
+  qc$retained <- !(qc$qc_outlier_flag | qc$doublet_flag)
+  if (sum(qc$retained) < 3L) stop("双细胞过滤后不足三个细胞，请调整预期双细胞比例。")
+  qc$filter_status <- ifelse(qc$qc_outlier_flag, "low_quality", ifelse(qc$doublet_flag, "doublet", "retained"))
+  summarize <- function(i, stratum) data.frame(cohort = stratum, original_cells = length(i),
+    low_quality_removed = sum(qc$qc_outlier_flag[i]), doublets_removed = sum(qc$doublet_flag[i]),
+    retained_cells = sum(qc$retained[i]), retained_pct = 100 * mean(qc$retained[i]))
+  summary <- summarize(seq_len(nrow(qc)), "All")
+  if (nzchar(capture$field)) {
+    for (stratum in unique(capture$value)) summary <- rbind(summary, summarize(which(capture$value == stratum), stratum))
+  }
+  write(qc, "sc_filter_statistics")
+  write(summary, "sc_filter_summary")
+  list(type = tool, data = qc)
+}
+
+tb_sc_normalize <- function(x, p, engine) {
+  switch(p$sc_norm_method,
+    LogNormalize = tb_sc_log_normalize(x),
+    edgeR_TMM = {
+      engine$require_packages("edgeR")
+      edgeR::cpm(edgeR::calcNormFactors(edgeR::DGEList(x)), log = TRUE, prior.count = 1)
+    },
+    SCTransform = {
+      engine$require_packages("Seurat")
+      obj <- Seurat::SCTransform(Seurat::CreateSeuratObject(x, min.cells = 0, min.features = 0), verbose = FALSE)
+      as.matrix(Seurat::GetAssayData(obj, assay = "SCT", layer = "data"))
+    })
+}
+
+tb_sc_embedding <- function(expression, meta, p, engine, sublevel = FALSE) {
+  if (nrow(meta) < 3L) stop("降维和聚类至少需要三个细胞。")
+  features <- tb_sc_variable_genes(expression)
+  if (length(features) < 2L) stop("降维至少需要两个有变异的基因。")
+  pcs <- stats::prcomp(t(expression[features, , drop = FALSE]),
+    rank. = min(p$sc_n_pcs, length(features), nrow(meta) - 1L))$x
+  if (p$sc_batch_method == "Harmony" && length(unique(meta$batch)) > 1L) {
+    engine$require_packages("harmony")
+    pcs <- harmony::HarmonyMatrix(pcs, meta, "batch", do_pca = FALSE)
+  }
+  k <- min(p$sc_n_neighbors, nrow(pcs) - 1L)
+  if (sublevel) k <- min(k, max(2L, floor(sqrt(nrow(pcs)))))
+  nn <- uwot::umap(pcs, n_neighbors = k, ret_nn = TRUE, n_threads = 1, init = if (nrow(pcs) < 5) "random" else "spectral", verbose = FALSE)
+  idx <- nn$nn[[1]]$idx
+  edges <- cbind(rep(seq_len(nrow(idx)), each = ncol(idx)), as.vector(t(idx)))
+  graph <- igraph::simplify(igraph::graph_from_edgelist(edges, directed = FALSE))
+  communities <- switch(p$sc_cluster_method,
+    Louvain = igraph::cluster_louvain(graph, resolution = p$sc_resolution),
+    Leiden = igraph::cluster_leiden(graph, objective_function = "modularity", resolution = p$sc_resolution),
+    Walktrap = igraph::cluster_walktrap(graph))
+  xy <- switch(p$sc_dimred_method, UMAP = nn$embedding, PCA = pcs[, 1:2, drop = FALSE], tSNE = {
+    engine$require_packages("Rtsne")
+    if (nrow(meta) < 5L) stop("tSNE 至少需要五个细胞，请选择更大的父群或使用 UMAP。")
+    Rtsne::Rtsne(pcs, perplexity = min(30, floor((nrow(pcs) - 2L) / 3L)), check_duplicates = FALSE)$Y
+  })
+  list(pcs = pcs, graph = graph, cluster = as.character(igraph::membership(communities)), xy = xy, features = features)
+}
+
+tb_sc_level_tables <- function(level, d, x, expression, features, write) {
+  umi <- colSums(x)
+  detected <- colSums(x > 0)
+  counts <- expand.grid(group = levels(d$split_group), cluster = unique(d$cluster), stringsAsFactors = FALSE)
+  counts$Count <- counts$total_umi <- numeric(nrow(counts))
+  counts$mean_detected_genes <- rep(NA_real_, nrow(counts))
+  for (row in seq_len(nrow(counts))) {
+    index <- d$split_group == counts$group[row] & d$cluster == counts$cluster[row]
+    counts$Count[row] <- sum(index)
+    counts$total_umi[row] <- sum(umi[index])
+    if (any(index)) counts$mean_detected_genes[row] <- mean(detected[index])
+  }
+  group_total <- ave(counts$Count, counts$group, FUN = sum)
+  counts$group_percent <- ifelse(group_total > 0, 100 * counts$Count / group_total, NA_real_)
+  write(cbind(level = level, counts[c("group", "cluster", "Count", "group_percent", "total_umi", "mean_detected_genes")]),
+    paste0("sc_umap_", level, "_counts"))
+  genes <- rownames(expression)[head(features, 20L)]
+  matrix_preview <- do.call(rbind, lapply(unique(d$cluster), function(cluster) {
+    index <- d$cluster == cluster
+    data.frame(level = level, gene_id = genes, cluster = cluster,
+      raw_count = rowSums(x[genes, index, drop = FALSE]),
+      mean_normalized_expression = rowMeans(expression[genes, index, drop = FALSE]))
+  }))
+  write(matrix_preview, paste0("sc_umap_", level, "_matrix_preview"))
+}
+
+# Single-cell counts use genes as rows and unique cell IDs as columns.
+tb_sc_bundle <- function(spec, engine, output) {
+  p <- spec$params
+  engine$require_packages("ggplot2")
+  raw <- tb_read_preview(spec$inputs$matrix, n = -1)
+  x <- as.matrix(raw[-1])
+  storage.mode(x) <- "double"
+  rownames(x) <- as.character(raw[[1]])
+  if (!nrow(x) || ncol(x) < 3L || any(!is.finite(x)) || any(x < 0) ||
+      anyNA(rownames(x)) || any(!nzchar(rownames(x))) || any(!nzchar(colnames(x))) ||
+      anyDuplicated(rownames(x)) || anyDuplicated(colnames(x)))
+    stop("表达矩阵须含唯一基因和细胞 ID、非负有限数值及至少三个细胞。")
+  meta <- data.frame(cell_id = colnames(x))
+  if (nzchar(spec$inputs$groups)) {
+    m <- tb_read_preview(spec$inputs$groups, n = -1)
+    idx <- match(meta$cell_id, m[[1]])
+    if (anyNA(idx) || anyNA(m[[1]]) || anyDuplicated(m[[1]]) || anyDuplicated(names(m)))
+      stop("细胞元数据首列须为唯一细胞 ID，并覆盖矩阵。")
+    meta <- cbind(meta, m[idx, -1, drop = FALSE])
+    rownames(meta) <- NULL
+  }
+  write <- function(data, name) engine$write_table(data, file.path(output, paste0(name, ".csv")))
+  write_counts <- function(x) write(data.frame(gene_id = rownames(x), x, check.names = FALSE), "sc_counts")
+  set.seed(10429)
+  if (spec$tool %in% c("sc_qc", "sc_filter")) {
+    bundle <- tb_sc_qc_bundle(spec$tool, x, meta, p, write, engine)
+    keep <- bundle$data$retained
+    write_counts(x[, keep, drop = FALSE])
+    write(meta[keep, , drop = FALSE], "sc_cells")
+    return(bundle)
+  }
+  engine$require_packages(c("Matrix", "uwot", "igraph"))
+  if (any(colSums(x) == 0)) stop("存在零计数细胞，请先运行异常细胞剔除。")
+  norm <- tb_sc_normalize(x, p, engine)
+  corrected <- norm
+  if (p$sc_batch_method != "none") {
+    if (!"batch" %in% names(meta) || anyNA(meta$batch) || any(!nzchar(trimws(meta$batch))))
+      stop("批次校正需要填写完整的 batch 列。")
+    if (p$sc_batch_method == "limma" && length(unique(meta$batch)) > 1L) {
+      engine$require_packages("limma")
+      groups <- tb_sc_groups(meta, c("group", "condition"))
+      design <- if (length(unique(groups$value)) > 1L) stats::model.matrix(~ factor(groups$value)) else NULL
+      corrected <- limma::removeBatchEffect(norm, batch = factor(meta$batch), design = design)
+    }
+  }
+  global <- tb_sc_embedding(corrected, meta, p, engine)
+  pcs <- global$pcs
+  graph <- global$graph
+  xy <- global$xy
+  if ("cluster" %in% names(meta)) meta$parent_cluster <- meta$cluster
+  if (spec$tool != "sc_trajectory" || !"cluster" %in% names(meta)) meta$cluster <- global$cluster
+  if (spec$tool == "sc_trajectory" && all(c("X", "Y") %in% names(meta))) xy <- as.matrix(meta[c("X","Y")])
+  meta$X <- xy[,1]; meta$Y <- xy[,2]
+  write_counts(x)
+  extras <- list()
+  if (spec$tool == "sc_umap") {
+    write(data.frame(gene_id = rownames(norm), norm, check.names = FALSE), "sc_expression")
+    if (p$sc_batch_method == "limma" && length(unique(meta$batch)) > 1L)
+      write(data.frame(gene_id = rownames(corrected), corrected, check.names = FALSE), "sc_batch_corrected_expression")
+    grouping <- tb_sc_groups(meta, c("group", "condition", "cohort"))
+    group_names <- unique(grouping$value)
+    stems <- substr(gsub("[^\\p{L}\\p{N}_-]+", "_", group_names, perl = TRUE), 1L, 64L)
+    unique_stems <- make.unique(tolower(stems), sep = "_")
+    stems <- paste0(stems, substring(unique_stems, nchar(stems) + 1L))
+    extras$groups <- data.frame(group = group_names, file_suffix = stems, group_column = grouping$field)
+    extras$method <- p$sc_dimred_method
+    write(extras$groups, "sc_umap_groups")
+    index <- seq_len(nrow(meta))
+    fit <- global
+    parent <- rep("", length(index))
+    for (k in seq_len(p$sc_umap_levels)) {
+      level <- paste0("L", k)
+      if (k > 1L) {
+        selected <- trimws(p[[paste0("sc_level", k, "_cluster")]])
+        if (!nzchar(selected)) selected <- names(sort(table(fit$cluster), decreasing = TRUE))[1L]
+        cells <- which(fit$cluster == selected)
+        if (length(cells) < 3L) stop(level, " 父群 ", selected, " 至少需要三个细胞。")
+        index <- index[cells]
+        parent <- rep(selected, length(index))
+        fit <- tb_sc_embedding(corrected[, index, drop = FALSE], meta[index, , drop = FALSE], p, engine, sublevel = TRUE)
+      }
+      d <- meta[index, , drop = FALSE]
+      d$parent_cluster <- if (k == 1L && "parent_cluster" %in% names(d)) d$parent_cluster else parent
+      d$cluster <- fit$cluster
+      d$split_group <- factor(grouping$value[index], levels = group_names)
+      d$X <- fit$xy[, 1L]
+      d$Y <- fit$xy[, 2L]
+      extras$levels[[level]] <- d
+      write(d, paste0("sc_umap_", level, "_cells"))
+      tb_sc_level_tables(level, d, x[, index, drop = FALSE], norm[, index, drop = FALSE], fit$features, write)
+      meta[[paste0("cluster_", level)]] <- NA_character_
+      meta[[paste0("cluster_", level)]][index] <- fit$cluster
+    }
+  }
+  if (spec$tool == "sc_trajectory") {
+    cl <- as.character(meta$cluster)
+    root <- if (nzchar(p$sc_root_cluster)) p$sc_root_cluster else sort(unique(cl))[1]
+    if (length(unique(cl)) < 2) stop("拟时序需要至少两个细胞群。")
+    if (!root %in% cl) stop("起始群不存在。")
+    centers <- rowsum(pcs, cl) / as.vector(table(cl)[rownames(rowsum(pcs,cl))])
+    plot_centers <- aggregate(cbind(X,Y) ~ cluster, meta, mean)
+    g <- igraph::graph_from_adjacency_matrix(as.matrix(dist(centers)), mode = "undirected", weighted = TRUE)
+    tree <- igraph::mst(g)
+    links <- igraph::as_edgelist(tree)
+    extras$links <- data.frame(X = plot_centers$X[match(links[,1], plot_centers$cluster)],
+      Y = plot_centers$Y[match(links[,1], plot_centers$cluster)], Xend = plot_centers$X[match(links[,2], plot_centers$cluster)],
+      Yend = plot_centers$Y[match(links[,2], plot_centers$cluster)])
+    pt <- switch(p$sc_trajectory_method,
+      MST_Diffusion = {
+        d <- igraph::distances(tree, v = root, weights = igraph::E(tree)$weight)[1,]
+        # Diffusion accessibility from root cells on the cell-neighbor graph.
+        adjacency <- igraph::as_adjacency_matrix(graph, sparse = TRUE)
+        transition <- adjacency %*% Matrix::Diagonal(x = 1 / pmax(Matrix::colSums(adjacency), 1))
+        seed <- as.numeric(cl == root) / sum(cl == root)
+        mass <- seed
+        for (iteration in seq_len(50)) mass <- .15 * seed + .85 * as.vector(transition %*% mass)
+        diffusion <- -log(pmax(mass, .Machine$double.eps))
+        scale01 <- function(z) (z-min(z))/max(diff(range(z)), .Machine$double.eps)
+        value <- scale01(unname(d[cl])) + scale01(diffusion)
+        value[cl == root] <- 0
+        value
+      },
+      Slingshot = {
+        engine$require_packages("slingshot")
+        fit <- slingshot::slingshot(xy, clusterLabels = cl, start.clus = root)
+        curves <- slingshot::slingCurves(fit)
+        extras$links <- do.call(rbind, lapply(curves, function(curve) {
+          z <- curve$s[curve$ord, , drop = FALSE]
+          data.frame(X = head(z[,1], -1), Y = head(z[,2], -1), Xend = tail(z[,1], -1), Yend = tail(z[,2], -1))
+        }))
+        slingshot::slingPseudotime(fit)[,1]
+      },
+      Monocle3 = {
+        engine$require_packages("monocle3")
+        cds <- monocle3::new_cell_data_set(x, cell_metadata = data.frame(meta, row.names = meta$cell_id),
+          gene_metadata = data.frame(gene_short_name = rownames(x), row.names = rownames(x)))
+        cds <- monocle3::preprocess_cds(cds, num_dim = ncol(pcs))
+        cds <- monocle3::reduce_dimension(cds)
+        cds <- monocle3::cluster_cells(cds)
+        cds <- monocle3::learn_graph(cds)
+        cds <- monocle3::order_cells(cds, root_cells = meta$cell_id[cl == root])
+        embedding <- SingleCellExperiment::reducedDim(cds, "UMAP")
+        meta$X <- embedding[,1]; meta$Y <- embedding[,2]
+        principal <- monocle3::principal_graph(cds)[["UMAP"]]
+        coordinates <- t(monocle3::principal_graph_aux(cds)[["UMAP"]]$dp_mst)
+        links <- igraph::as_edgelist(principal)
+        extras$links <- data.frame(X = coordinates[links[,1],1], Y = coordinates[links[,1],2],
+          Xend = coordinates[links[,2],1], Yend = coordinates[links[,2],2])
+        monocle3::pseudotime(cds)[meta$cell_id]
+      })
+    pt[!is.finite(pt)] <- NA
+    meta$pseudotime <- (pt-min(pt,na.rm=TRUE))/max(diff(range(pt,na.rm=TRUE)), .Machine$double.eps)
+    write(data.frame(gene = rownames(norm), spearman = apply(norm, 1, function(z)
+      suppressWarnings(cor(z, meta$pseudotime, method = "spearman", use = "complete.obs")))), "sc_gene_trends")
+  }
+  write(meta, "sc_cells")
+  list(type = spec$tool, data = meta, extras = extras)
 }
