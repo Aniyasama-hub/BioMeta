@@ -2,7 +2,7 @@
 
 **在线官网：[https://aniyasama.us.ci/](https://aniyasama.us.ci/)** · **工作站入口：[https://aniyasama.us.ci/workstation](https://aniyasama.us.ci/workstation)** · **42 项能力图鉴：[https://aniyasama.us.ci/modules](https://aniyasama.us.ci/modules)**
 
-`biometa`（当前版本 `v0.2.2`）是一套面向科研人员的生物信息学分析与科研绘图工作站，与同平台 **BioMethod (Beta)** 方法知识库协同运行。平台支持 **Windows 本机桌面运行**、**`biometa.cmd` 命令行调用**，以及通过 **Cloudflare Tunnel 安全接入公网在线使用**（分析计算与原始数据仍保留在本地，不上传第三方计算服务器）。
+`biometa`（当前版本 `v0.2.3`）是一套面向科研人员的生物信息学分析与科研绘图工作站，与同平台 **BioMethod (Beta)** 方法知识库协同运行。平台支持 **Windows 本机桌面运行**、**`biometa.cmd` 命令行调用**，以及通过 **Cloudflare Tunnel 安全接入公网在线使用**（分析计算与原始数据仍保留在本地，不上传第三方计算服务器）。
 
 ---
 
@@ -79,19 +79,27 @@ cd BioMeta
 
 ### 4. 终端命令行（`biometa.cmd`）示例
 
+完整命令、参数与错误码见 [biometa CLI 详细说明](app/docs/biometa-cli.md)：
+
 ```powershell
-# 查看全部可用工具与参数结构
+# 查看全部可用工具、工作流与参数结构
+.\biometa.cmd --help
 .\biometa.cmd list
 .\biometa.cmd schema deg
 
 # 运行差异分析并导出独立复现包
-.\biometa.cmd run deg --counts counts.csv --groups groups.csv --control Control --treatment Treatment --out out_deg
+.\biometa.cmd run deg --input "{\"counts\":\"counts.csv\",\"groups\":\"groups.csv\"}" --params "{\"control\":\"Control\",\"treatment\":\"Treatment\"}" --out .\out_deg
+.\biometa.cmd export --job .\out_deg --out .\out_deg_export
+
+# 重绘已有任务（仅换配色/DPI，不重算模型）与预缓存注释库
+.\biometa.cmd redraw --job .\out_deg --out .\out_deg_redraw --palette npg --dpi 300
+.\biometa.cmd db-status
 ```
 
 ---
 
 ## 版本文档与数据边界
 
-[v0.2.2 发布说明](RELEASE_NOTES_v0.2.2.md) · [版本记录](CHANGELOG.md) · [项目简介](介绍.md) · [操作指南](操作指南.md) · [安装说明](INSTALL.md) · [项目结构](ARCHITECTURE.md)
+[v0.2.3 发布说明](RELEASE_NOTES_v0.2.3.md) · [v0.2.2 发布说明](RELEASE_NOTES_v0.2.2.md) · [CLI 说明](app/docs/biometa-cli.md) · [版本记录](CHANGELOG.md) · [项目简介](介绍.md) · [操作指南](操作指南.md) · [安装说明](INSTALL.md) · [项目结构](ARCHITECTURE.md)
 
 个人任务记录、输入快照、系统设置（含本地 Token）与缓存保存在 `app/results/`，运行日志保存在 `logs/`，均不随源码或发行包分发。
