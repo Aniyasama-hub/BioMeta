@@ -29,6 +29,7 @@ tb_run_comparisons <- function(spec, plan, root, directory) {
         match <- which(index$control == records$control[i] & index$treatment == records$treatment[i] & index$status == "completed")
         if (length(match) != 1L) stop("未找到该比较已完成的上游差异结果。")
         request <- tb_link_deg_outputs(request, file.path(spec$upstream_deg, "outputs", index$id[match]))
+        request$inputs <- utils::modifyList(request$inputs, spec$comparison_inputs[[index$id[match]]] %||% list())
       }
       tb_run_request(request, root, child)
     }, error = function(e) {

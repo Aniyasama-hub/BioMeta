@@ -9,7 +9,7 @@ tb_pathway_sources <- function(tool) {
 toolbox_source <- Filter(Negate(is.null), lapply(sys.frames(), function(frame) frame$ofile))
 if (length(toolbox_source)) source(file.path(dirname(tail(toolbox_source, 1L)[[1L]]),
   "style_schema.R"), encoding = "UTF-8")
-if (length(toolbox_source)) for (module in c("rust_bridge.R", "interface_languages.R", "gene_mapping.R", "job_diagnostics.R", "pathway_options.R", "annotated_heatmap.R", "portable_export.R", "network_analysis.R"))
+if (length(toolbox_source)) for (module in c("rust_bridge.R", "interface_languages.R", "gene_mapping.R", "job_diagnostics.R", "pathway_options.R", "annotated_heatmap.R", "portable_export.R", "network_analysis.R", "reference_cache.R", "sc_advanced.R", "clinical_sc_ext.R", "metabolomics.R"))
   source(file.path(dirname(tail(toolbox_source, 1L)[[1L]]), module), encoding = "UTF-8")
 # 本地工具箱公共接口；加载本文件不会拟合模型、联网或生成科研图片。
 `%||%` <- function(x, y) if (is.null(x)) y else x
@@ -22,7 +22,7 @@ tb_general_help <- c("输入 source、target、value，展示两阶段流量。"
   "首列为行标识，以其余数值列聚类，并用 PCA 展示。", "输入 group、value，绘制分组样本分布。",
   "首列为对象标识，其余至少三列为数值指标。")
 
-tb_tool_catalog <- function() {
+tb_tool_catalog <- function(include_extensions = TRUE) {
   tools <- data.frame(
     id = c("pca", "pls", "oplsda", "deg", "volcano", "heatmap", "custom_heatmap", "manual_heatmap",
            "go", "kegg", "gsea", "gsva", "network", "matrix_pca", "matrix_heatmap", "circos", "immune"),
@@ -64,7 +64,21 @@ tb_tool_catalog <- function() {
     data.frame(id = "figure_layout", title = "科研图片排版", category = "通用绘图",
     description = "裁切外缘留白，按阅读顺序组合不同大小的面板，可在浏览器中微调。", kind = "image"),
     data.frame(id = tb_general_tools, title = tb_general_titles,
-    category = "通用绘图", description = tb_general_help, kind = "matrix"))
+    category = "通用绘图", description = tb_general_help, kind = "matrix"),
+    if (include_extensions) data.frame(id = tb_sc_advanced_tools,
+      title = c("批次整合评估（LISI）", "特征基因表达与相关性", "转录因子活性", "单细胞代谢评分", "外部临床队列验证"),
+      category = c(rep("单细胞组学", 4L), "临床分析"),
+      description = c("比较局部批次混合和细胞类型分离。", "比较供体平均表达并检验 Spearman 相关性。",
+        "根据调控靶基因估计 TF 活性。", "评估细胞和供体的代谢通路活性。", "验证基因签名或 Hub 基因的分组差异与判别能力。"),
+      kind = "matrix"),
+    if (include_extensions) data.frame(id = setdiff(tb_extension_tools, tb_sc_advanced_tools),
+      title = c("单细胞 Marker 与群注释", "临床生存分析", "化合物注释", "代谢差异分析",
+        "代谢通路富集与 Impact", "代谢通路网络"),
+      category = c("单细胞组学", "临床分析", rep("代谢组学", 4L)),
+      description = c("群间 Marker 检验与细胞类型评分。", "Kaplan–Meier、Log-rank 与单因素 Cox。",
+        "化合物查找、质量匹配与注释覆盖率。", "预处理、PCA、OPLS-DA VIP 与差异代谢物。",
+        "KEGG 化合物富集及度中心性 Impact。", "串联 KEGG 反应并展示组别定量。"),
+      kind = "matrix"))
 }
 
 tb_palette_style <- function(preset) {
@@ -85,7 +99,7 @@ tb_default_settings <- function(project_root, preferences = list()) {
       targets = "",
       annotation = "", volcano_targets = "", pathway_names = "",
       deg = "",
-      gmt = "", nodes = "", edges = "", matrix = "", lr_table = "", chromosomes = "", features = "", links = ""), stats::setNames(rep(list(""), 12), tb_panel_fields(12))),
+      gmt = "", nodes = "", edges = "", matrix = "", lr_table = "", tf_network = "", embedding_before = "", embedding_after = "", chromosomes = "", features = "", links = ""), stats::setNames(rep(list(""), 12), tb_panel_fields(12))),
     params = list(min_genes = 10, min_umi = 20, max_mt_pct = 20, max_genes = 0, sc_qc_method = "threshold",
       sc_cohort_mode = "single", sc_doublet_method = "none", sc_doublet_rate = 0.05,
       sc_norm_method = "LogNormalize", sc_batch_method = "none", sc_dimred_method = "UMAP",
@@ -117,6 +131,7 @@ tb_default_settings <- function(project_root, preferences = list()) {
                  low = "#3E6AAE", mid = "#E5DEDE", high = "#DFB1BB", up = "#D99A9F",
                  down = "#7897B8", neutral = "#BEBBBA", z_limit = 2,
                  formats = c("png", "svg", "tiff", "pdf")))
+  result$params <- c(result$params, tb_extension_defaults())
   result$style <- utils::modifyList(result$style, tb_style_defaults())
   parameter_names <- intersect(names(preferences), c("species", "padj", "log2fc", "heatmap_top",
     "row_scale", "distance", "linkage", "parallel_workers", "direction", "fit_type",
@@ -138,7 +153,7 @@ tb_dependency_report <- function() {
                 "ComplexHeatmap", "circlize", "svglite", "readxl", "clusterProfiler",
                 "org.Hs.eg.db", "org.Mm.eg.db", "GO.db", "AnnotationDbi", "fgsea", "BiocParallel",
                 "GSVA", "limma", "igraph", "patchwork", "ggbeeswarm", "magick", "png",
-                "Matrix", "edgeR", "uwot", "Rtsne", "Seurat", "harmony", "slingshot", "monocle3")
+                "Matrix", "edgeR", "uwot", "RANN", "cluster", "msigdbr", "Rtsne", "Seurat", "harmony", "slingshot", "monocle3")
   # 某些受限 Windows 会话可读取具体包却不能枚举整个库；按包读取 DESCRIPTION。
   version <- vapply(packages, function(package) {
     path <- find.package(package, quiet = TRUE)
@@ -147,7 +162,7 @@ tb_dependency_report <- function() {
                error = function(e) NA_character_)
   }, character(1))
   data.frame(package = packages, installed = !is.na(version), version = version,
-             required = !packages %in% c("Rtsne", "Seurat", "harmony", "slingshot", "monocle3"),
+             required = !packages %in% c("msigdbr", "Rtsne", "Seurat", "harmony", "slingshot", "monocle3"),
              role = c(rep("界面 / 知识 / 任务 / 输出", 7), rep("按所选分析功能加载", length(packages) - 7)),
              stringsAsFactors = FALSE)
 }
@@ -181,17 +196,31 @@ tb_error_text <- function(e, spec = NULL, fallback = "BW-S01") {
     if (!is.null(e$hint)) paste0("\n处理方法：", e$hint))
 }
 
-tb_read_preview <- function(path, n = 200) tb_with_input(path, {
+tb_leading_comments <- function(path) {
+  con <- file(path, open = "rt", encoding = "UTF-8-BOM")
+  on.exit(close(con))
+  count <- 0L
+  repeat {
+    line <- readLines(con, n = 1L, warn = FALSE)
+    if (!length(line) || !grepl("^\\s*(#|$)", line)) break
+    count <- count + 1L
+  }
+  count
+}
+
+tb_read_preview <- function(path, n = 200, colClasses = NA) tb_with_input(path, {
   if (!file.exists(path)) stop("文件不存在：", path)
   separator <- if (tolower(tools::file_ext(sub("(?i)[.]gz$", "", path, perl = TRUE))) %in% c("tsv", "txt")) "\t" else ","
   utils::read.table(path, header = TRUE, sep = separator, nrows = n,
-                    check.names = FALSE, stringsAsFactors = FALSE,
-                    quote = "\"", comment.char = "", fileEncoding = "UTF-8-BOM")
+                    check.names = FALSE, stringsAsFactors = FALSE, colClasses = colClasses,
+                    quote = "\"", comment.char = "", skip = tb_leading_comments(path), fileEncoding = "UTF-8-BOM")
 }, code = "BW-I02")
 
 tb_normalize_spec <- function(spec, root) {
   defaults <- tb_default_settings(dirname(root))
   if (!is.list(spec) || !spec$tool %in% tb_tool_catalog()$id) stop("请选择有效工具。")
+  if (spec$tool %in% c("sc_tf_regulon", "sc_metabolism", "sc_external_val"))
+    defaults$params[c("control", "treatment")] <- list("", "")
   if (spec$tool == "go" && is.null(spec$params$pathway_top)) spec$params$pathway_top <- 5L
   spec$inputs <- utils::modifyList(lapply(defaults$inputs, function(x) ""), spec$inputs %||% list())
   for (field in c("params", "style")) {
@@ -263,6 +292,16 @@ tb_active_inputs <- function(spec) {
     immune = c("matrix", if (spec$params$immune_source == "custom") "gmt"),
     wgcna = c("matrix", "groups"),
     sc_cellcomm = c("matrix", "groups", "lr_table"),
+    sc_annotate = c("matrix", "groups", "targets"),
+    sc_lisi = c("matrix", "groups", "embedding_before", "embedding_after"),
+    sc_feature_corr =, sc_external_val = c("matrix", "groups", "targets"),
+    sc_tf_regulon = c("matrix", "groups", "tf_network"),
+    sc_metabolism = c("matrix", "groups", "gmt"),
+    survival = c("matrix", "groups"),
+    metab_annotate = "matrix",
+    metab_diff = c("matrix", "groups"),
+    metab_kegg = c("matrix", "deg"),
+    metab_pathway_map = c("matrix", "deg", "groups", "pathway_names"),
     circos = c("chromosomes", "features", "links"),
     volcano = c(if (tb_use_processed(spec) || nzchar(spec$inputs$deg)) "deg" else c("counts", "groups"), "volcano_targets"),
     heatmap = c(if (tb_use_processed(spec)) c("matrix", "groups", if (spec$params$heatmap_mode == "deg" || spec$params$heatmap_kind == "annotated") "deg") else c("counts", "groups"),
@@ -280,11 +319,29 @@ tb_validate_inputs <- function(spec, root) {
   spec <- tb_normalize_spec(spec, root)
   needed <- tb_active_inputs(spec)
   needed <- setdiff(needed, c("volcano_targets", "pathway_names"))
+  if (!is.null(spec$upstream_deg)) needed <- setdiff(needed, c("counts", "matrix", "deg"))
+  if (spec$tool %in% c("sc_annotate", tb_sc_advanced_tools)) {
+    optional <- c("targets", "embedding_before", "embedding_after", "tf_network",
+      if (spec$tool == "sc_metabolism") "gmt",
+      if (spec$tool == "sc_lisi" && nzchar(spec$inputs$embedding_after)) "matrix",
+      if (!spec$tool %in% "sc_external_val" && tb_sc_is_rds(spec$inputs$matrix) &&
+          !nzchar(spec$inputs$embedding_after)) "groups")
+    needed <- setdiff(needed, optional[!nzchar(unlist(spec$inputs[optional])) |
+      (optional == "matrix" & nzchar(spec$inputs$embedding_after))])
+    if (spec$tool %in% c("sc_feature_corr", "sc_external_val") && !nzchar(spec$inputs$targets) &&
+        !any(nzchar(as.character(unlist(spec$params$target_genes)))))
+      stop("请上传目标基因表或填写目标基因。")
+    if (spec$tool %in% tb_sc_advanced_tools) tb_sc_validate_parameters(spec)
+  }
+  if (spec$tool %in% c("metab_kegg", "metab_pathway_map")) {
+    if (!nzchar(spec$inputs$deg)) needed <- setdiff(needed, "deg")
+    else if (!nzchar(spec$inputs$matrix)) needed <- setdiff(needed, "matrix")
+  }
   if (spec$tool %in% c(tb_sc_tools, "wgcna") && !nzchar(spec$inputs$groups)) needed <- setdiff(needed, "groups")
   if (spec$tool == "sc_cellcomm" && !nzchar(spec$inputs$lr_table)) needed <- setdiff(needed, "lr_table")
   if (isTRUE(spec$params$sc_workflow_deg) &&
       (!spec$params$sc_deg_method %in% c("wilcoxon", "pseudobulk") ||
-       !spec$params$sc_deg_group_by %in% c("auto", "condition", "group", "cohort", "cluster")))
+       length(spec$params$sc_deg_group_by) != 1L || is.na(spec$params$sc_deg_group_by)))
     stop("请选择有效的单细胞差异分析方法与比较分组列。")
   if (spec$tool == "circos") needed <- "chromosomes"
   if (spec$tool %in% tb_pathway_tools && spec$params$pathway_source != "custom") needed <- setdiff(needed, "gmt")
@@ -324,6 +381,10 @@ tb_validate_inputs <- function(spec, root) {
     }
   }
   for (field in intersect(needed, c("counts", "groups", "matrix", "deg", "targets", "chromosomes"))) {
+    if (field %in% c("matrix", "counts") && tb_sc_is_rds(spec$inputs[[field]]) &&
+        (spec$tool %in% c(tb_sc_tools, "sc_annotate", tb_sc_advanced_tools) || isTRUE(spec$params$sc_workflow_deg))) next
+    if (spec$tool == "sc_annotate" && field == "targets" &&
+        tolower(tools::file_ext(spec$inputs$targets)) == "json") next
     tb_read_preview(spec$inputs[[field]], n = 0L)
   }
   if (spec$tool == "volcano") tb_read_items(spec$params$target_text, spec$inputs$volcano_targets)
@@ -479,6 +540,19 @@ tb_launch_job <- function(spec, root, redraw_from = NULL) {
       if (!file.copy(file.path(source, name), copy)) stop("无法保存上游差异结果：", name)
     }
     spec$upstream_deg <- dirname(target)
+    for (id in names(spec$comparison_inputs)) {
+      stopifnot(grepl("^comparison-[0-9]+$", id))
+      for (field in names(spec$comparison_inputs[[id]])) {
+        stopifnot(field %in% c("matrix", "deg", "groups"))
+        source <- spec$comparison_inputs[[id]][[field]]
+        if (!nzchar(source)) next
+        folder <- file.path(directory, "inputs", "overrides", id)
+        dir.create(folder, recursive = TRUE, showWarnings = FALSE)
+        target <- file.path(folder, paste0(field, ".", tb_file_extension(source)))
+        if (!file.copy(source, target)) stop("无法保存比较输入：", id, " / ", field)
+        spec$comparison_inputs[[id]][[field]] <- normalizePath(target, winslash = "/")
+      }
+    }
   }
   saveRDS(spec, file.path(directory, "request.rds"))
   jsonlite::write_json(spec, file.path(directory, "parameters.json"), pretty = TRUE, auto_unbox = TRUE)
@@ -547,6 +621,7 @@ tb_write_reproduce <- function(spec, path, root, portable = identical(basename(p
 
 tb_output_name <- function(path, tool) {
   name <- basename(path)
+  if (tool %in% tb_extension_tools) return(name)
   stems <- c(pca = "pca", pls = "pls_scores", oplsda = "oplsda_scores",
     volcano = "volcano_map", heatmap = "heatmap",
     custom_heatmap = "target_gene_heatmap", manual_heatmap = "annotated_heatmap",
@@ -671,40 +746,170 @@ tb_parse_terms <- function(text) {
   unique(terms[nzchar(terms)])
 }
 
-tb_read_groups <- function(path) {
-  samples <- tb_read_preview(path, n = -1)
-  if (all(c("Sample", "Group") %in% names(samples))) {
-    samples$source_sample_id <- trimws(as.character(samples$Sample))
-    samples$condition <- trimws(as.character(samples$Group))
-    samples$sample_id <- gsub("[^A-Za-z0-9_.-]", "_", samples$source_sample_id)
-    samples$sample_id <- ifelse(grepl("^[A-Za-z0-9]", samples$sample_id),
-                                 samples$sample_id, paste0("S", samples$sample_id))
+tb_normalize_column <- function(x) tolower(gsub("[[:space:]_-]+", "", x))
+
+tb_match_column <- function(columns, aliases) {
+  for (alias in aliases) {
+    if (alias %in% columns) return(alias)
+    hit <- match(tb_normalize_column(alias), tb_normalize_column(columns))
+    if (!is.na(hit)) return(columns[hit])
   }
-  if (!"condition" %in% names(samples) && "group" %in% names(samples)) samples$condition <- samples$group
-  if (!all(c("sample_id", "condition") %in% names(samples))) {
-    stop("分组表需含 Sample,Group，或 sample_id,condition。")
+  NA_character_
+}
+
+tb_id_aliases <- c("cell_id", "barcode", "sample_id", "sample_title", "sample_name",
+  "source_sample_id", "sample", "gsm_id", "donor_id", "patient_id", "subject_id", "id")
+tb_group_aliases <- c("condition", "group", "treatment", "case_control", "phenotype",
+  "disease_state", "diagnosis", "status", "cohort", "cluster", "cell_type", "arm", "tissue", "分组", "组别")
+
+tb_infer_group_schema <- function(meta, sample_ids = NULL, preferred_group = NULL) {
+  if (anyDuplicated(names(meta))) stop("分组表列名须唯一。")
+  columns <- names(meta)
+  keys <- tb_normalize_column(columns)
+  values <- lapply(meta, function(x) trimws(as.character(x)))
+  complete <- vapply(values, function(x) !anyNA(x) && all(nzchar(x)), logical(1))
+  unique_id <- complete & vapply(values, function(x) !anyDuplicated(x), logical(1))
+  id_rank <- match(keys, tb_normalize_column(tb_id_aliases))
+  overlap <- vapply(values, function(x) sum(unique(sample_ids) %in% x), integer(1))
+  plausible_id <- vapply(values, function(x) {
+    number <- suppressWarnings(as.numeric(x))
+    !any(nchar(x) > 100L, na.rm = TRUE) &&
+      !(all(is.finite(number)) && any(number != floor(number)))
+  }, logical(1))
+  eligible <- which(unique_id & (overlap > 0L | !is.na(id_rank) | plausible_id))
+  id <- if (length(eligible)) columns[eligible[order(-overlap[eligible], id_rank[eligible], eligible)][1L]] else NA_character_
+  ranks <- match(keys, tb_normalize_column(tb_group_aliases))
+  score <- vapply(seq_along(values), function(i) {
+    x <- values[[i]]
+    if (identical(columns[i], id) || keys[i] %in% c("include", "outlierflag")) return(-Inf)
+    x <- x[!is.na(x) & nzchar(x)]
+    k <- length(unique(x))
+    n <- length(x)
+    numeric <- suppressWarnings(as.numeric(x))
+    named <- !is.na(ranks[i])
+    if (k < 1L || (!named && (k < 2L || k >= n))) return(-Inf)
+    numeric_group <- all(is.finite(numeric))
+    metric <- grepl("^(raw|ncell|ngene|umi|count|score|percent|pct|library|age|weight)", keys[i])
+    if (numeric_group && (any(numeric != floor(numeric)) || (!named && (k != 2L || metric)))) return(-Inf)
+    if (!named && any(nchar(x) > 100L)) return(-Inf)
+    if (k >= n && !named) return(-Inf)
+    (if (named) 100 - ranks[i] else 0) + 20 * (1 - k / n) -
+      ifelse(k == 1L, 110, 0) -
+      mean(nchar(x)) / 10 - 20 * (1 - n / nrow(meta)) - ifelse(numeric_group && !named, 10, 0) -
+      ifelse(keys[i] %in% tb_normalize_column(tb_id_aliases), 35, 0)
+  }, numeric(1))
+  candidates <- columns[order(score, decreasing = TRUE)]
+  candidates <- candidates[is.finite(score[match(candidates, columns)])]
+  group <- if (length(candidates)) candidates[1L] else NA_character_
+  if (length(preferred_group) && !is.na(preferred_group) && !preferred_group %in% c("", "auto")) {
+    group <- tb_match_column(columns, preferred_group)
+    if (is.na(group) || identical(group, id) || !any(!is.na(values[[group]]) & nzchar(values[[group]])))
+      stop("分组表缺少有效的比较分组列：", preferred_group)
+    candidates <- unique(c(candidates, group))
   }
-  if (!"source_sample_id" %in% names(samples)) samples$source_sample_id <- samples$sample_id
-  if (anyDuplicated(samples$sample_id)) stop("安全样本 ID 重名，请在分组表显式提供唯一 sample_id 和 source_sample_id。")
-  if (!"batch" %in% names(samples)) samples$batch <- "single_batch"
-  if (!"include" %in% names(samples)) samples$include <- TRUE
+  list(id = id, group = group, candidates = candidates)
+}
+
+tb_matrix_sample_ids <- function(path) {
+  if (!length(path) || is.na(path) || !nzchar(path) || !file.exists(path) || grepl("[.]rds$", path, ignore.case = TRUE)) return(NULL)
+  if (grepl("[.]xlsx?$", path, ignore.case = TRUE))
+    return(names(readxl::read_excel(path, n_max = 0L, .name_repair = "minimal")))
+  names(tb_read_preview(path, n = 0L))
+}
+
+tb_split_matrix_table <- function(table, sample_ids = NULL, min_numeric = 2L, min_rows = 1L) {
+  if (anyDuplicated(names(table)) || any(!nzchar(names(table)))) stop("矩阵列名必须非空且唯一。")
+  keys <- tb_normalize_column(names(table))
+  aliases <- c("gene_id", "ensembl_id", "symbol", "gene_name", "gene_symbol", "entrezid",
+    "transcript_id", "gene_biotype", "biotype", "description", "alias", "chr", "chromosome",
+    "length", "feature_id", "id", "name", "start", "end", "strand")
+  known <- names(table) %in% sample_ids
+  named <- keys %in% tb_normalize_column(aliases) & !known
+  numeric <- lapply(table, function(x) suppressWarnings(as.numeric(as.character(x))))
+  text <- vapply(seq_along(table), function(i) {
+    x <- as.character(table[[i]])
+    present <- !is.na(x) & nzchar(trimws(x))
+    textual <- present & is.na(numeric[[i]]) &
+      !toupper(trimws(x)) %in% c("NA", "NAN", "INF", "-INF", "+INF")
+    any(textual) && (all(textual[present]) ||
+      (sum(present) >= 5L && mean(textual[present]) >= .8 && length(unique(x[textual])) >= 3L))
+  }, logical(1))
+  numeric_only <- vapply(numeric, function(x) length(x) && all(is.finite(x)), logical(1))
+  stem <- sub("[0-9]+.*$", "", names(table))
+  sample_like <- nzchar(stem) & stem %in% stem[numeric_only & !named & grepl("[0-9]", names(table))] &
+    grepl("[0-9]", names(table))
+  annotation <- (named | (text & !sample_like)) & !known
+  # Legacy tables may use an arbitrary numeric identifier in the first column.
+  if (!any(annotation) && !known[1L]) annotation[1L] <- TRUE
+  annotations <- as.data.frame(lapply(table[annotation], as.character), check.names = FALSE)
+  valid <- vapply(annotations, function(x) !anyNA(x) && all(nzchar(trimws(x))) && !anyDuplicated(x), logical(1))
+  stable <- tb_match_column(names(annotations), c("gene_id", "ensembl_id"))
+  if (!is.na(stable) && !valid[[stable]]) stop("基因 ID 必须非空且唯一。")
+  id <- tb_match_column(names(annotations)[valid], c("gene_id", "ensembl_id", "symbol", "gene_name", "gene_symbol",
+    "feature_id", "entrezid", "transcript_id", "id", "name"))
+  if (is.na(id) && any(valid)) id <- names(annotations)[valid][1L]
+  if (is.na(id) || sum(!annotation) < min_numeric || nrow(table) < min_rows)
+    stop("矩阵需要唯一非空 ID、至少 ", min_numeric, " 个数值列和 ", min_rows, " 行。")
+  x <- do.call(cbind, numeric[!annotation])
+  colnames(x) <- names(table)[!annotation]
+  if (any(!is.finite(x))) stop("矩阵样本列必须全部为有限数值。")
+  rownames(x) <- annotations[[id]]
+  rownames(annotations) <- rownames(x)
+  symbol <- tb_match_column(names(annotations), c("gene_name", "gene_symbol", "symbol"))
+  genes <- annotations
+  genes$gene_id <- rownames(x)
+  genes$gene_name <- if (is.na(symbol)) rownames(x) else annotations[[symbol]]
+  missing <- is.na(genes$gene_name) | !nzchar(trimws(genes$gene_name))
+  genes$gene_name[missing] <- rownames(x)[missing]
+  list(x = x, annotations = annotations, genes = genes)
+}
+
+tb_matrix_group_ids <- function(meta, path) {
+  columns <- tb_matrix_sample_ids(path)
+  if (!length(columns)) return(NULL)
+  schema <- tb_infer_group_schema(meta, columns)
+  if (is.na(schema$id)) return(NULL)
+  intersect(columns, trimws(as.character(meta[[schema$id]])))
+}
+
+tb_read_groups <- function(path, sample_ids = NULL, preferred_group = NULL) {
+  samples <- tb_read_preview(path, n = -1L, colClasses = "character")
+  schema <- tb_infer_group_schema(samples, sample_ids, preferred_group)
+  if (is.na(schema$id) || is.na(schema$group)) stop("分组表需含唯一的样本 ID 和有效分组列。")
+  source <- trimws(as.character(samples[[schema$id]]))
+  # Preserve established explicit safe/source ID pairs.
+  safe_col <- tb_match_column(names(samples), "sample_id")
+  source_col <- tb_match_column(names(samples), "source_sample_id")
+  if (!is.na(safe_col) && !is.na(source_col) && schema$id %in% c(safe_col, source_col)) {
+    source <- trimws(samples[[source_col]])
+    safe <- trimws(samples[[safe_col]])
+  } else {
+    safe <- gsub("[^A-Za-z0-9_.-]", "_", source)
+    safe <- ifelse(grepl("^[A-Za-z0-9]", safe), safe, paste0("S", safe))
+  }
+  samples$condition <- trimws(as.character(samples[[schema$group]]))
+  samples$source_sample_id <- source
+  samples$sample_id <- safe
+  if (anyNA(safe) || any(!nzchar(safe)) || anyDuplicated(safe) || anyDuplicated(source))
+    stop("安全样本 ID 重名，请在分组表显式提供唯一 sample_id 和 source_sample_id。")
+  batch_col <- tb_match_column(names(samples), "batch")
+  include_col <- tb_match_column(names(samples), "include")
+  if (!"batch" %in% names(samples)) samples$batch <- if (is.na(batch_col)) "single_batch" else samples[[batch_col]]
+  if (!"include" %in% names(samples)) samples$include <- if (is.na(include_col)) TRUE else samples[[include_col]]
   include <- toupper(as.character(samples$include))
   if (anyNA(include) || any(!include %in% c("TRUE", "FALSE"))) stop("include 只能为 TRUE/FALSE。")
   samples <- samples[include == "TRUE", , drop = FALSE]
-  if (!nrow(samples) || anyNA(samples$condition) || any(!nzchar(trimws(samples$condition))))
+  if (!nrow(samples) || anyNA(samples$condition) || any(!nzchar(samples$condition)))
     stop("纳入的样本必须有非空分组。")
-  samples$condition <- trimws(as.character(samples$condition))
   samples
 }
 
-tb_sc_group_values <- function(meta, field = "auto") {
-  choices <- if (identical(field, "auto")) c("condition", "group", "cohort", "cluster") else field
-  for (name in intersect(choices, names(meta))) {
-    values <- trimws(as.character(meta[[name]]))
-    if (!anyNA(values) && all(nzchar(values)) && (!identical(field, "auto") || length(unique(values)) >= 2L))
-      return(values)
-  }
-  stop("细胞元数据需提供有效的比较分组。")
+tb_sc_group_values <- function(meta, field = "auto", sample_ids = NULL) {
+  schema <- tb_infer_group_schema(meta, sample_ids, field)
+  if (is.na(schema$group)) stop("细胞分组与注释表格需提供有效的比较分组。")
+  values <- trimws(as.character(meta[[schema$group]]))
+  if (anyNA(values) || any(!nzchar(values))) stop("细胞分组与注释表格需提供完整的比较分组。")
+  values
 }
 
 tb_joint_tool <- function(tool, params) tool %in% c("pca", "pls", "custom_heatmap") ||
@@ -722,7 +927,7 @@ tb_group_plan <- function(spec) {
   if (spec$tool %in% c("pca", "pls", "custom_heatmap") && mode != "joint")
     stop("此工具支持指定两组或多组联合展示。")
   if (mode == "joint" && !tb_joint_tool(spec$tool, p)) stop("此工具需要明确的比较方向，请选择对照比较或两两比较。")
-  samples <- tb_with_input(spec$inputs$groups, tb_read_groups(spec$inputs$groups))
+  samples <- tb_with_input(spec$inputs$groups, tb_read_groups(spec$inputs$groups, tb_matrix_sample_ids(if (nzchar(spec$inputs$counts %||% "")) spec$inputs$counts else spec$inputs$matrix), p$sc_deg_group_by))
   groups <- unique(as.character(samples$condition))
   if (length(p$group_subset)) {
     if (!all(p$group_subset %in% groups)) stop("部分所选组在分组表中不存在或未纳入。")
@@ -778,10 +983,16 @@ tb_go_ontologies <- function(value) {
 tb_resolve_gene_columns <- function(data, params = list()) {
   id <- params$gene_id_column %||% ""
   name <- params$gene_name_column %||% ""
-  if (!nzchar(id)) id <- intersect(c("gene_id", "rank_id", "ENSEMBL", "ensembl_id", "ENTREZID", "GeneID", "ID"), names(data))[1L]
+  if (!nzchar(id)) id <- tb_match_column(names(data), c("gene_id", "rank_id", "ENSEMBL", "ensembl_id", "ENTREZID", "GeneID", "ID"))
+  else id <- tb_match_column(names(data), id)
   if (is.na(id) || !id %in% names(data)) stop("未找到基因编号列，请在参数中明确选择。")
   if (identical(name, "__id_only__")) name <- NA_character_
-  else if (!nzchar(name)) name <- intersect(c("gene_name", "SYMBOL", "symbol", "GeneSymbol", "gene_symbol"), names(data))[1L]
+  else if (!nzchar(name)) name <- tb_match_column(names(data), c("gene_name", "symbol", "gene_symbol"))
+  else {
+    selected <- tb_match_column(names(data), name)
+    if (is.na(selected)) stop("所选基因名称映射列不存在。")
+    name <- selected
+  }
   if (!is.na(name) && !name %in% names(data)) stop("所选基因名称映射列不存在。")
   data$gene_id <- trimws(as.character(data[[id]]))
   data$gene_name <- if (is.na(name)) data$gene_id else trimws(as.character(data[[name]]))

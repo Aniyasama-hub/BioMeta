@@ -1,5 +1,5 @@
 # Run with Rscript --vanilla app/tools/generate_previews.R.
-# Append --check to verify preview coverage without generating images.
+# Append --check to verify coverage, or --metabolomics-only / --single-cell-only to refresh a subset.
 script_location <- grep("^--file=", commandArgs(), value = TRUE)
 app_root <- dirname(dirname(normalizePath(sub("^--file=", "", script_location[1L]),
   winslash = "/", mustWork = TRUE)))
@@ -8,13 +8,15 @@ source(file.path(app_root, "R", "toolbox.R"), encoding = "UTF-8")
 menu_preview_paths <- function(root) {
   # Read the catalog expression without loading the Shiny app or opening a session.
   app <- parse(file.path(root, "app.R"), encoding = "UTF-8")
-  entry <- vapply(app, function(expr)
-    is.call(expr) && identical(expr[[1L]], as.name("<-")) &&
-      identical(expr[[2L]], as.name("menu_catalog")), logical(1))
-  stopifnot(sum(entry) == 1L)
-  catalog <- tb_tool_catalog()
-  menu <- eval(app[[which(entry)]], list(catalog = catalog))
-  ids <- union(menu$id, catalog$id)
+  assignment <- function(name) {
+    entry <- vapply(app, function(expr) is.call(expr) && identical(expr[[1L]], as.name("<-")) &&
+      identical(expr[[2L]], as.name(name)), logical(1))
+    stopifnot(sum(entry) == 1L)
+    app[[which(entry)]]
+  }
+  catalog <- eval(assignment("catalog"))
+  menu <- eval(assignment("menu_catalog"), list(catalog = catalog))
+  ids <- union(menu$id, intersect(catalog$id, "manual_heatmap"))
   previews <- ifelse(ids == "manual_heatmap", "custom_heatmap", ids)
   stats::setNames(file.path(root, "www", "catalog-previews", paste0(previews, ".png")), ids)
 }
@@ -94,7 +96,86 @@ single_cell_inputs <- function(directory) {
   list(matrix = write_matrix(counts, file.path(directory, "sc-counts.csv")), groups = groups)
 }
 
-generate_previews <- function(root, destinations) {
+metab_preview_inputs <- function(stage) {
+  set.seed(1229)
+  compounds <- c(
+    Glucose = "C00031", "Glucose 6-phosphate" = "C00092", "Fructose 6-phosphate" = "C00085",
+    "Fructose 1,6-bisphosphate" = "C00354", "Glyceraldehyde 3-phosphate" = "C00118",
+    "Phosphoenolpyruvate" = "C00074", Pyruvate = "C00022", Lactate = "C00186",
+    Citrate = "C00158", Isocitrate = "C00311", "2-Oxoglutarate" = "C00026",
+    Succinate = "C00042", Fumarate = "C00122", Malate = "C00149", Oxaloacetate = "C00036",
+    Glutamate = "C00025", Aspartate = "C00049", Glycine = "C00037",
+    Serine = "C00065", Alanine = "C00041", Valine = "C00183", Leucine = "C00123",
+    Palmitate = "C00249", Ribose = "C00121")
+  groups <- rep(c("Control", "Treatment"), each = 5L)
+  samples <- paste0(rep(c("C", "T"), each = 5L), 1:5)
+  baseline <- seq(6, 10, length.out = length(compounds))
+  effect <- c(2, 2.2, 1.5, 1.8, -1.8, -2.1, -2, 1.8, 1.3, 1.3, 1.2, -1.4, -1.2, -1.3, rep(0, 10))
+  log_values <- outer(baseline, rep(1, length(samples))) + outer(effect, groups == "Treatment") +
+    matrix(stats::rnorm(length(compounds) * length(samples), sd = .18), nrow = length(compounds))
+  dimnames(log_values) <- list(NULL, samples)
+  matrix_file <- file.path(stage, "metab_quant.csv")
+  groups_file <- file.path(stage, "metab_groups.csv")
+  utils::write.csv(data.frame(feature_id = paste0("M", seq_along(compounds)), standard_name = names(compounds),
+    kegg_compound_id = unname(compounds), round(2^log_values, 2), check.names = FALSE), matrix_file, row.names = FALSE)
+  utils::write.csv(data.frame(sample_id = samples, condition = groups), groups_file, row.names = FALSE)
+  list(matrix = matrix_file, groups = groups_file)
+}
+
+advanced_cell_inputs <- function(stage) {
+  set.seed(381)
+  genes <- unique(c(unlist(tb_sc_core_metabolic_sets(), use.names = FALSE), tb_sc_tf_network("")$target,
+    "CD3D", "CD3E", "TRAC", "CD247", "MS4A1", "CD79A", "CD79B", "CD19"))
+  ids <- paste0("Cell", seq_len(144L))
+  unit <- rep(seq_len(12L), each = 12L)
+  group <- rep(c("Reference", "Case"), each = 72L)
+  cell_type <- rep(rep(c("T cell", "B cell"), each = 6L), 12L)
+  clinical <- data.frame(sample_id = paste0("Patient", seq_len(16L)),
+    condition = rep(c("Reference", "Case"), each = 8L), time = c(18:25, 2:9), status = rep(c(1, 1, 0, 1), 4))
+  meta <- data.frame(cell_id = ids, donor_id = paste0("Donor", unit), condition = group,
+    batch = rep(c("Batch 1", "Batch 2"), each = 3L, length.out = length(ids)),
+    cluster = ifelse(cell_type == "T cell", "T", "B"), cell_type = cell_type)
+  x <- matrix(rpois(length(genes) * length(ids), 3), length(genes), dimnames = list(genes, ids))
+  x[unlist(tb_sc_core_metabolic_sets()["Glycolysis"]), group == "Case"] <-
+    x[unlist(tb_sc_core_metabolic_sets()["Glycolysis"]), group == "Case"] + 10L
+  for (type in c("T cell", "B cell")) {
+    g <- if (type == "T cell") c("CD3D", "CD3E", "TRAC", "CD247") else c("MS4A1", "CD79A", "CD79B", "CD19")
+    x[g, cell_type == type] <- x[g, cell_type == type] + 13L
+  }
+  ext <- matrix(rnorm(length(genes) * nrow(clinical), 3, 1), length(genes),
+    dimnames = list(genes, clinical$sample_id))
+  hit <- c("PKM", "LDHA", "HK2", "VEGFA")
+  ext[hit, 9:16] <- ext[hit, 9:16] + 1.7
+  cells <- list(matrix = write_matrix(x, file.path(stage, "cell-advanced.csv")),
+    groups = file.path(stage, "cell-advanced-meta.csv"))
+  external <- list(matrix = write_matrix(ext, file.path(stage, "clinical-expression.csv")),
+    groups = file.path(stage, "clinical-meta.csv"))
+  utils::write.csv(meta, cells$groups, row.names = FALSE)
+  utils::write.csv(clinical, external$groups, row.names = FALSE)
+  list(cells = cells, external = external, counts = x, meta = meta, targets = hit)
+}
+
+advanced_previews <- function(stage, run) {
+  data <- advanced_cell_inputs(stage)
+  targets <- list(target_genes = paste(data$targets, collapse = ","), sc_top = 4L)
+  annotation <- run("sc_annotate", data$cells)
+  lisi <- run("sc_lisi", data$cells, list(sc_lisi_k = 14L))
+  corr <- run("sc_feature_corr", data$cells, targets)
+  tf <- run("sc_tf_regulon", data$cells, list(sc_top = 5L))
+  metabolism <- run("sc_metabolism", data$cells, list(reference_offline = TRUE, sc_top = 6L))
+  external <- run("sc_external_val", data$external,
+    c(targets, list(control = "Reference", treatment = "Case")), list(width = 6))
+  survival <- run("survival", data$external, list(target_gene = "LDHA"))
+  c(sc_annotate = file.path(annotation, "sc_marker_dotplot.png"),
+    sc_lisi = file.path(lisi, "integration_metrics.png"),
+    sc_feature_corr = file.path(corr, "sc_feature_scatter.png"),
+    sc_tf_regulon = file.path(tf, "sc_tf_heatmap.png"),
+    sc_metabolism = file.path(metabolism, "sc_metabolism_dotplot.png"),
+    sc_external_val = file.path(external, "sc_external_roc.png"),
+    survival = file.path(survival, "survival_km.png"))
+}
+
+generate_previews <- function(root, destinations, metabolomics_only = FALSE, single_cell_only = FALSE) {
   for (module in c("toolbox_analysis.R", "group_comparisons.R", "toolbox_render.R", "figure_layout.R")) {
     source(file.path(root, "R", module), encoding = "UTF-8")
   }
@@ -136,6 +217,48 @@ generate_previews <- function(root, destinations) {
     file.path(output, "figure.png")
   }
 
+  # Isolate the public reference cache from the workstation's configured cache.
+  reference_dir <- Sys.getenv("BIOMETA_REFERENCE_DIR", unset = NA_character_)
+  Sys.setenv(BIOMETA_REFERENCE_DIR = file.path(stage, "references"))
+  on.exit(if (is.na(reference_dir)) Sys.unsetenv("BIOMETA_REFERENCE_DIR")
+    else Sys.setenv(BIOMETA_REFERENCE_DIR = reference_dir), add = TRUE)
+
+  if (single_cell_only) {
+    previews <- advanced_previews(stage, run)
+  } else {
+    previews <- metabolomics_previews(stage, run, compose)
+    if (!metabolomics_only)
+      previews <- c(previews, existing_previews(stage, run, compose), advanced_previews(stage, run))
+  }
+  invalid <- is.na(file.size(previews)) | file.size(previews) <= 0L
+  if (any(invalid)) stop("Worker did not render: ", paste(previews[invalid], collapse = ", "))
+  output <- destinations[names(previews)]
+  stopifnot(!anyNA(output), all(file.copy(previews, output, overwrite = TRUE)))
+}
+
+metabolomics_previews <- function(stage, run, compose) {
+  metab <- metab_preview_inputs(stage)
+  annotated <- run("metab_annotate", metab["matrix"], list(reference_offline = TRUE))
+  dem <- run("metab_diff", list(matrix = file.path(annotated, "metabolites_annotated.csv"),
+    groups = metab$groups), list(metab_norm = "none", vip_cutoff = .6))
+  deg_file <- file.path(dem, "metab_deg_all.csv")
+  pathways <- list(target_pathways = "map00010,map00020", pathway_top = 2L)
+  kegg <- run("metab_kegg", list(deg = deg_file), pathways, list(width = 6))
+  map <- run("metab_pathway_map", list(deg = deg_file, matrix = file.path(dem, "metab_normalized.csv"),
+    groups = metab$groups), pathways, list(width = 8, height = 5))
+  kegg_metrics <- jsonlite::read_json(file.path(kegg, "metrics.json"))
+  map_metrics <- jsonlite::read_json(file.path(map, "metrics.json"))
+  if (kegg_metrics$impact_computed < 1L || map_metrics$edges < 1L)
+    stop("KEGG reference data did not yield enrichment topology and a reaction network.")
+  metab_panels <- c(
+    metab_annotate = file.path(annotated, "metab_annotation_coverage.png"),
+    metab_diff = file.path(dem, "metab_volcano.png"),
+    metab_kegg = file.path(kegg, "metab_kegg_impact.png"),
+    metab_pathway_map = file.path(map, "metab_pathway_map.png"))
+  c(metab_panels, metabolomics = compose(metab_panels, 2L, 9, 7))
+}
+
+existing_previews <- function(stage, run, compose) {
   bulk <- bulk_inputs(stage)
   ellipse <- list(pca_ellipse_2d = TRUE, pca_region_type = "prediction", pca_confidence = 85,
     pca_region_alpha = .17, legend_position = "bottom")
@@ -165,7 +288,7 @@ generate_previews <- function(root, destinations) {
     sc_umap = file.path(umap, "sc_umap_L1.png"),
     sc_trajectory = file.path(trajectory, "embedding", "sc_trajectory_embedding.png")
   )
-  previews <- c(
+  c(
     pls = file.path(pls, "pls_scores.png"),
     oplsda = compose(file.path(oplsda, c("oplsda_scores.png", "oplsda_splot/oplsda_splot.png")), 2L, 8.4, 4),
     wgcna = file.path(wgcna, "wgcna_modules.png"),
@@ -173,12 +296,10 @@ generate_previews <- function(root, destinations) {
     sc_cellcomm = file.path(communication, "cellcomm_dotplot.png"),
     sc_workflow = compose(single_cell_panels, 2L, 8.4, 6.5)
   )
-  invalid <- is.na(file.size(previews)) | file.size(previews) <= 0L
-  if (any(invalid)) stop("Worker did not render: ", paste(previews[invalid], collapse = ", "))
-  output <- destinations[names(previews)]
-  stopifnot(!anyNA(output), all(file.copy(previews, output, overwrite = TRUE)))
 }
 
 destinations <- menu_preview_paths(app_root)
-if (!"--check" %in% commandArgs(trailingOnly = TRUE)) generate_previews(app_root, destinations)
+flags <- commandArgs(trailingOnly = TRUE)
+if (!"--check" %in% flags) generate_previews(app_root, destinations,
+  metabolomics_only = "--metabolomics-only" %in% flags, single_cell_only = "--single-cell-only" %in% flags)
 check_previews(destinations)

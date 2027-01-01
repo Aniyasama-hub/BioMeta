@@ -17,8 +17,9 @@ tb_validate_network_parameters <- function(spec) {
 
 tb_network_metadata <- function(path, ids, id_fields, engine) tb_with_input(path, {
   metadata <- engine$read_table(path)
-  key <- match(id_fields, tolower(names(metadata)), nomatch = 0L)
-  key <- c(key[key > 0L], 1L)[1L]
+  key <- tb_infer_group_schema(metadata, ids)$id
+  if (is.na(key)) stop("元数据缺少唯一的样本或细胞 ID。")
+  key <- match(key, names(metadata))
   observed <- trimws(metadata[[key]])
   index <- match(ids, observed)
   if (anyNA(observed) || any(!nzchar(observed)) || anyDuplicated(observed) || anyNA(index))
@@ -83,7 +84,8 @@ tb_wgcna_traits <- function(metadata) {
 
 tb_wgcna_bundle <- function(spec, engine, output) {
   p <- spec$params
-  x <- tb_read_matrix(spec$inputs$matrix, p)
+  ids <- if (nzchar(spec$inputs$groups %||% "")) tb_matrix_group_ids(tb_read_preview(spec$inputs$groups, n = -1L, colClasses = "character"), spec$inputs$matrix)
+  x <- tb_read_matrix(spec$inputs$matrix, p, sample_ids = ids)
   if (ncol(x) < 4L || anyDuplicated(colnames(x))) stop("WGCNA 需要至少四个具有唯一 ID 的样本。")
   variance <- apply(x, 1L, stats::var)
   valid <- order(variance, decreasing = TRUE)
@@ -198,7 +200,8 @@ tb_cellcomm_match <- function(genes, requested, species) {
 
 tb_cellcomm_bundle <- function(spec, engine, output) {
   p <- spec$params
-  x <- tb_read_matrix(spec$inputs$matrix, list(matrix_transform = "none"), min_rows = 1L)
+  ids <- tb_matrix_group_ids(tb_read_preview(spec$inputs$groups, n = -1L, colClasses = "character"), spec$inputs$matrix)
+  x <- tb_read_matrix(spec$inputs$matrix, list(matrix_transform = "none"), min_rows = 1L, sample_ids = ids)
   if (any(x < 0) || anyDuplicated(colnames(x))) stop("细胞通讯使用非负表达量和唯一细胞 ID。")
   metadata <- tb_network_metadata(spec$inputs$groups, colnames(x), c("cell_id", "cell", "id"), engine)
   columns <- tolower(names(metadata))

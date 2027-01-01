@@ -25,3 +25,4 @@ installers/*.exe
 app/tests/_i18n/
 
 installers/*.tar.gz
+.wrangler/

@@ -365,7 +365,9 @@ tb_render_request <- function(bundle, spec, root, directory, engine = tb_engine(
     style$feature_color <- mid
     style$link_color <- high
   }
-  if (bundle$type == "wgcna") {
+  if (bundle$type %in% tb_extension_tools) {
+    tb_extension_render(bundle, output, style, engine)
+  } else if (bundle$type == "wgcna") {
     tb_render_network_plots(tb_wgcna_plots(bundle, style, engine), style, output, engine)
   } else if (bundle$type == "sc_cellcomm") {
     tb_render_network_plots(tb_cellcomm_plots(bundle, style, engine), style, output, engine)

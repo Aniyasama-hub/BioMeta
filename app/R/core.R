@@ -10,7 +10,17 @@ read_table <- function(path) {
   separator <- if (tolower(tools::file_ext(sub("(?i)[.]gz$", "", path, perl = TRUE))) %in% c("tsv", "txt")) "\t" else ","
   utils::read.table(path, header = TRUE, sep = separator, check.names = FALSE,
                     stringsAsFactors = FALSE, colClasses = "character", quote = "\"",
-                    comment.char = "", fileEncoding = "UTF-8-BOM")
+                    comment.char = "", skip = {
+                      con <- file(path, open = "rt", encoding = "UTF-8-BOM")
+                      count <- 0L
+                      repeat {
+                        line <- readLines(con, n = 1L, warn = FALSE)
+                        if (!length(line) || !grepl("^\\s*(#|$)", line)) break
+                        count <- count + 1L
+                      }
+                      close(con)
+                      count
+                    }, fileEncoding = "UTF-8-BOM")
 }
 
 write_table <- function(data, path) {

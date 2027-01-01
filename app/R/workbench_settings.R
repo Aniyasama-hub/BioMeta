@@ -118,9 +118,9 @@ tb_runtime_version <- function(path, kind) {
 .tb_package_update <- new.env(parent = emptyenv())
 
 tb_pinned_runs <- function(root = NULL) {
-  saved <- if (!is.null(root)) tb_flow_load(root)
+  saved <- if (!is.null(root)) Filter(function(record) !identical(record$active, FALSE), tb_flow_records(root))
   unique(c(unlist(as.list(.tb_task_views), use.names = FALSE),
-    vapply(saved$jobs, function(x) x$id, character(1))))
+    unlist(lapply(saved, function(record) vapply(record$jobs, function(x) x$id, character(1))), use.names = FALSE)))
 }
 tb_package_updating <- function() isTRUE(.tb_package_update$busy)
 

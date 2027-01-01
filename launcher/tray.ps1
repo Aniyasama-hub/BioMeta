@@ -10,9 +10,62 @@ $runtimeFile=Join-Path $root 'app/results/toolbox/launcher-runtime.json'
 $key=[BitConverter]::ToString([Security.Cryptography.MD5]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes($root.ToLowerInvariant()))).Replace('-','')
 $new=$false;$mutex=New-Object Threading.Mutex($true,"Local\biometa-$key",[ref]$new)
 if(-not $new){if(-not $NoBrowser -and (Test-Path $runtimeFile)){$old=Get-Content $runtimeFile -Raw | ConvertFrom-Json;Start-Process $old.url};$mutex.Dispose();exit}
-$script:server=$null;$script:notify=$null;$script:opened=$false;$script:closing=$false
+$script:server=$null;$script:notify=$null;$script:opened=$false;$script:closing=$false;$script:exitRequest=$null
+function Save-OwnedServer {
+  if(-not $script:server -or $script:server.HasExited){return}
+  if(-not $script:exitRequest){return}
+  $ack=$script:exitRequest+'.ack'
+  Remove-Item -LiteralPath $ack -Force -ErrorAction SilentlyContinue
+  [IO.File]::WriteAllText($script:exitRequest,'shutdown')
+  $deadline=(Get-Date).AddSeconds(20)
+  while(-not (Test-Path -LiteralPath $ack) -and (Get-Date) -lt $deadline -and -not $script:server.HasExited){
+    Start-Sleep -Milliseconds 100
+  }
+  if(-not (Test-Path -LiteralPath $ack)){throw '工作站未确认保存，请稍后重试退出。'}
+  $response=[IO.File]::ReadAllText($ack)
+  Remove-Item -LiteralPath $ack -Force
+  if($response.Trim() -ne 'OK'){throw $response}
+  [void]$script:server.WaitForExit(5000)
+}
+function Test-OwnedProcess($Process, [string]$ProjectRoot, [int]$TrayPid) {
+  if($Process.ProcessId -eq $TrayPid){return $false}
+  $prefix=$ProjectRoot.TrimEnd('\')+'\'
+  $slashPrefix=$prefix.Replace('\','/')
+  if($Process.ExecutablePath -and $Process.ExecutablePath.StartsWith($prefix,[StringComparison]::OrdinalIgnoreCase)){return $true}
+  if($Process.Name -in @('powershell.exe','pwsh.exe') -and $Process.CommandLine){
+    $normalized=$Process.CommandLine.Replace('/','\')
+    foreach($scriptName in @('pick-local.ps1','find-runtimes.ps1')){
+      if($normalized.IndexOf(($prefix+'app\tools\'+$scriptName),[StringComparison]::OrdinalIgnoreCase) -ge 0){return $true}
+    }
+  }
+  return ($Process.Name -in @('Rscript.exe','R.exe','Rterm.exe','biometa-core.exe','python.exe','pythonw.exe') -and $Process.CommandLine -and
+    ($Process.CommandLine.IndexOf($prefix,[StringComparison]::OrdinalIgnoreCase) -ge 0 -or
+     $Process.CommandLine.IndexOf($slashPrefix,[StringComparison]::OrdinalIgnoreCase) -ge 0))
+}
 function Stop-OwnedServer {
-  if($script:server -and -not $script:server.HasExited){ & taskkill.exe /PID $script:server.Id /T /F 2>$null | Out-Null }
+  if($script:server -and -not $script:server.HasExited){
+    try{ & taskkill.exe /PID $script:server.Id /T /F 2>$null | Out-Null }catch{}
+    if(-not $script:server.HasExited){$script:server.Kill();[void]$script:server.WaitForExit(5000)}
+  }
+  if($script:server){
+    try{$processes=Get-CimInstance Win32_Process -ErrorAction Stop}
+    catch{
+      try{$processes=Get-WmiObject Win32_Process -ErrorAction Stop}
+      catch{
+        # Process path remains available for project-local executables if WMI is unavailable.
+        $processes=Get-Process -ErrorAction SilentlyContinue | ForEach-Object {
+          [pscustomobject]@{ProcessId=$_.Id;ExecutablePath=$_.Path;Name=$_.ProcessName+'.exe';CommandLine=''}
+        }
+        Write-Warning '无法查询进程命令行，已按进程路径清理可识别的关联程序。'
+      }
+    }
+    foreach($worker in @($processes | Where-Object {Test-OwnedProcess $_ $root $PID})){
+      Stop-Process -Id $worker.ProcessId -Force -ErrorAction SilentlyContinue
+    }
+  }
+  if($script:exitRequest){
+    Remove-Item -LiteralPath $script:exitRequest,($script:exitRequest+'.ack') -Force -ErrorAction SilentlyContinue
+  }
 }
 function Confirm-Stop {
   $jobs=Join-Path $root 'app/results/toolbox/jobs'
@@ -34,6 +87,8 @@ function Start-OwnedServer {
   $logs=Join-Path $root 'logs';New-Item -ItemType Directory -Path $logs -Force | Out-Null
   $stamp=Get-Date -Format 'yyyyMMdd-HHmmss-fff';$stdout=Join-Path $logs "service-$stamp.log";$stderr=Join-Path $logs "service-$stamp.err.log"
   $env:LC_ALL='English_United States.utf8'
+  $script:exitRequest=Join-Path (Split-Path $runtimeFile -Parent) ('exit-'+[Guid]::NewGuid().ToString('N')+'.request')
+  $env:BIOMETA_EXIT_REQUEST=$script:exitRequest
   Remove-Item Env:R_HOME -ErrorAction SilentlyContinue
   $app=Join-Path $root 'app';$entry=Join-Path $app 'start.R';$startup=Join-Path $logs "startup-$stamp.log"
   $arguments=@('--vanilla',('"'+$entry+'"'),('"'+$app+'"'),[string]$chosen,'FALSE',('"'+$startup+'"'))
@@ -46,10 +101,10 @@ function Read-TrayJson([string]$Path) {
 function Update-TrayLanguage {
   $language=(Read-TrayJson $settingsFile).language
   $script:trayLabels=switch($language){
-    'en' {@{index=2;open='Open workstation';refresh='Refresh whole workstation';updates='Check for updates';issue='Report an issue';exit='Exit';queued='Queued';running='Running';empty='No analysis tasks'}}
-    'fr' {@{index=3;open='Ouvrir le poste';refresh='Redémarrer le poste de travail';updates='Rechercher des mises à jour';issue='Signaler un problème';exit='Quitter';queued='En attente';running='En cours';empty='Aucune tâche d''analyse'}}
-    'zh-TW' {@{index=1;open='開啟工作站';refresh='重新啟動整個工作站';updates='檢查更新';issue='回報問題';exit='結束';queued='排隊中';running='執行中';empty='尚無分析任務'}}
-    default {@{index=0;open='打开工作站';refresh='刷新整个工作站';updates='检查更新';issue='报告问题';exit='退出';queued='排队中';running='运行中';empty='暂无分析任务'}}
+    'en' {@{index=2;open='Open';refresh='Refresh';updates='Check for updates';issue='Report an issue';exit='Exit';queued='Queued';running='Running';empty='No analysis tasks'}}
+    'fr' {@{index=3;open='Ouvrir';refresh='Actualiser';updates='Rechercher des mises à jour';issue='Signaler un problème';exit='Quitter';queued='En attente';running='En cours';empty='Aucune tâche d''analyse'}}
+    'zh-TW' {@{index=1;open='開啟';refresh='重新整理';updates='檢查更新';issue='回報問題';exit='結束';queued='排隊中';running='執行中';empty='尚無分析任務'}}
+    default {@{index=0;open='打开';refresh='刷新';updates='检查更新';issue='报告问题';exit='退出';queued='排队中';running='运行中';empty='暂无分析任务'}}
   }
   $script:openItem.Text=$script:trayLabels.open
   $script:refreshItem.Text=$script:trayLabels.refresh
@@ -193,14 +248,14 @@ try {
   }
   $script:notify=New-Object Windows.Forms.NotifyIcon;$script:notify.Icon=New-Object Drawing.Icon((Join-Path $PSScriptRoot 'biometa.ico'));$script:notify.Text='biometa (Beta)';$script:notify.Visible=$true
   $menu=New-Object Windows.Forms.ContextMenuStrip
-  $script:openItem=$menu.Items.Add('Open workstation');$script:openItem.Add_Click({Start-Process $script:url})
-  $script:refreshItem=$menu.Items.Add('Refresh whole workstation');$script:refreshItem.Add_Click({if(Confirm-Stop){try{Start-OwnedServer}catch{[void][Windows.Forms.MessageBox]::Show($_.Exception.Message,'biometa')}}})
+  $script:openItem=$menu.Items.Add('Open');$script:openItem.Add_Click({Start-Process $script:url})
+  $script:refreshItem=$menu.Items.Add('Refresh');$script:refreshItem.Add_Click({if(Confirm-Stop){try{Save-OwnedServer;Start-OwnedServer}catch{[void][Windows.Forms.MessageBox]::Show($_.Exception.Message,'biometa')}}})
   $script:updatesItem=$menu.Items.Add('Check for updates');$script:updatesItem.Add_Click({Start-Process ($script:url + '/workstation?action=check_updates')})
   $script:issueItem=$menu.Items.Add('Report an issue');$script:issueItem.Add_Click({Start-Process ($script:url + '/workstation?action=report_issue')})
   [void]$menu.Items.Add((New-Object Windows.Forms.ToolStripSeparator))
   $script:exitSeparator=New-Object Windows.Forms.ToolStripSeparator
   [void]$menu.Items.Add($script:exitSeparator)
-  $script:exitItem=$menu.Items.Add('Exit');$script:exitItem.Add_Click({if(Confirm-Stop){$script:closing=$true;[Windows.Forms.Application]::ExitThread()}})
+  $script:exitItem=$menu.Items.Add('Exit');$script:exitItem.Add_Click({if(Confirm-Stop){try{Save-OwnedServer;$script:closing=$true;[Windows.Forms.Application]::ExitThread()}catch{[void][Windows.Forms.MessageBox]::Show($_.Exception.Message,'biometa')}}})
   $script:dynamicItems=[Collections.Generic.List[Windows.Forms.ToolStripItem]]::new()
   Update-TrayLanguage
   $menu.Add_Opening({
@@ -219,7 +274,7 @@ try {
       [Windows.Forms.Application]::ExitThread();return
     }
     if(-not $script:opened){try{$request=[Net.WebRequest]::Create($script:url);$request.Timeout=500;$response=$request.GetResponse();$response.Close();$script:opened=$true;if(-not $NoBrowser){Start-Process $script:url}}catch{}}
-    if($TestSeconds -gt 0 -and ((Get-Date)-$script:started).TotalSeconds -ge $TestSeconds){[Windows.Forms.Application]::ExitThread()}
+    if($TestSeconds -gt 0 -and ((Get-Date)-$script:started).TotalSeconds -ge $TestSeconds){Save-OwnedServer;[Windows.Forms.Application]::ExitThread()}
   });$timer.Start();[Windows.Forms.Application]::Run();$timer.Dispose()
 }catch{if($TestSeconds -gt 0){Write-Error $_ -ErrorAction Continue}else{[void][Windows.Forms.MessageBox]::Show($_.Exception.Message,'biometa startup error','OK','Error')};exit 1}
-finally{Stop-OwnedServer;if($script:notify){$script:notify.Visible=$false;$script:notify.Dispose()};if(Test-Path $runtimeFile){Remove-Item -LiteralPath $runtimeFile -Force};$mutex.ReleaseMutex();$mutex.Dispose()}
+finally{try{Stop-OwnedServer}finally{if($script:notify){$script:notify.Visible=$false;$script:notify.Dispose()};if(Test-Path $runtimeFile){Remove-Item -LiteralPath $runtimeFile -Force};$mutex.ReleaseMutex();$mutex.Dispose()}}

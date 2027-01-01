@@ -17,8 +17,8 @@ tb_engine <- function(root) {
   environment
 }
 
-tb_samples <- function(path, parameters) {
-  samples <- tb_with_input(path, tb_read_groups(path))
+tb_samples <- function(path, parameters, matrix_path = NULL) {
+  samples <- tb_with_input(path, tb_read_groups(path, tb_matrix_sample_ids(matrix_path), parameters$sc_deg_group_by))
   levels <- parameters$model_groups
   if (!length(levels)) levels <- c(parameters$control, parameters$treatment)
   samples <- samples[samples$condition %in% levels, , drop = FALSE]
@@ -32,7 +32,7 @@ tb_config <- function(spec, root, directory, engine, with_samples = TRUE) {
   p <- spec$params
   cfg$project$species <- c(human = "Homo_sapiens", mouse = "Mus_musculus")[[p$species]]
   if (with_samples) {
-    samples <- tb_samples(spec$inputs$groups, p)
+    samples <- tb_samples(spec$inputs$groups, p, if (nzchar(spec$inputs$matrix %||% "")) spec$inputs$matrix else spec$inputs$counts)
     sample_path <- file.path(directory, "inputs", "sample_mapping.csv")
     engine$write_table(samples, sample_path)
     cfg$input$mode <- "counts"
@@ -106,13 +106,16 @@ tb_processed_expression <- function(spec, cfg, engine) {
   samples <- tb_with_input(spec$inputs$groups, engine$read_samples(cfg))
   source <- tb_read_preview(spec$inputs$matrix, n = -1)
   mapping_params <- spec$params
-  if (!nzchar(mapping_params$gene_id_column %||% "")) mapping_params$gene_id_column <- names(source)[1]
+  if (!nzchar(mapping_params$gene_id_column %||% "")) {
+    id <- tb_match_column(names(source), c("gene_id", "ensembl_id", "symbol", "gene_name", "gene_symbol"))
+    mapping_params$gene_id_column <- if (is.na(id)) names(source)[1L] else id
+  }
   raw <- tb_resolve_gene_columns(source, mapping_params)
   columns <- intersect(c(samples$sample_id, samples$source_sample_id), names(raw))
   adapter <- tempfile(fileext = ".csv")
   on.exit(unlink(adapter), add = TRUE)
   utils::write.csv(data.frame(gene_id = raw$gene_id, raw[, columns, drop = FALSE], check.names = FALSE), adapter, row.names = FALSE)
-  values <- tb_read_matrix(adapter, list(matrix_transform = "none"))
+  values <- tb_read_matrix(adapter, list(matrix_transform = "none"), sample_ids = columns)
   columns <- match(samples$sample_id, colnames(values))
   missing <- is.na(columns)
   columns[missing] <- match(samples$source_sample_id[missing], colnames(values))
@@ -293,7 +296,7 @@ tb_custom_normalization <- function(context) {
 
 tb_legacy_heatmap <- function(spec, cfg, analysis, root, directory, engine) {
   output <- file.path(directory, "outputs")
-  samples <- tb_samples(spec$inputs$groups, spec$params)
+  samples <- tb_samples(spec$inputs$groups, spec$params, spec$inputs$counts)
   metadata <- data.frame(Sample = samples$source_sample_id, Group = samples$condition)
   group_path <- file.path(directory, "inputs", "legacy_groups.csv")
   engine$write_table(metadata, group_path)
@@ -348,44 +351,42 @@ tb_legacy_heatmap <- function(spec, cfg, analysis, root, directory, engine) {
   tb_run_legacy(source, overrides, normalize_counts = spec$tool == "custom_heatmap")
 }
 
-tb_read_matrix <- function(path, parameters, min_rows = 2L) tb_with_input(path, {
-  table <- tb_read_preview(path, n = -1)
-  if (ncol(table) < 3 || nrow(table) < min_rows) stop("矩阵需要一个 ID 列、至少两个数值列和至少 ", min_rows, " 行。")
-  ids <- as.character(table[[1]])
-  if (anyNA(ids) || any(!nzchar(ids)) || anyDuplicated(ids)) stop("矩阵首列 ID 必须非空且唯一。")
-  matrix <- as.matrix(table[, -1, drop = FALSE])
-  suppressWarnings(storage.mode(matrix) <- "numeric")
-  if (any(!is.finite(matrix))) stop("首列后必须全部为有限数值；请移除 gene_name 等注释列。")
-  rownames(matrix) <- ids
+tb_read_matrix <- function(path, parameters, min_rows = 2L, sample_ids = NULL) tb_with_input(path, {
+  parsed <- tb_split_matrix_table(tb_read_preview(path, n = -1L, colClasses = "character"),
+    sample_ids, min_rows = min_rows)
+  matrix <- parsed$x
   if (parameters$matrix_transform == "log2") {
     if (parameters$log_pseudocount <= 0 || any(matrix < 0)) stop("log2 要求非负输入和正伪计数。")
     matrix <- log2(matrix + parameters$log_pseudocount)
   } else if (parameters$matrix_transform != "none") stop("通用矩阵只支持 none/log2。")
+  attr(matrix, "genes") <- parsed$genes
+  attr(matrix, "annotations") <- parsed$annotations
   matrix
 })
 
 tb_matrix_bundle <- function(spec, engine) {
   selected <- tb_selected_matrix(spec)
-  matrix <- tb_read_matrix(spec$inputs$matrix, spec$params, min_rows = if (selected) 1L else 2L)
+  groups <- if (isTRUE(spec$params$matrix_use_groups) && nzchar(spec$inputs$groups))
+    tb_read_preview(spec$inputs$groups, n = -1L, colClasses = "character")
+  matrix <- tb_read_matrix(spec$inputs$matrix, spec$params, min_rows = if (selected) 1L else 2L,
+    sample_ids = if (!is.null(groups)) tb_matrix_group_ids(groups, spec$inputs$matrix))
   metadata <- data.frame(sample_id = colnames(matrix), condition = "Samples", batch = "not_applicable",
                          row.names = colnames(matrix))
   if (isTRUE(spec$params$matrix_use_groups) && nzchar(spec$inputs$groups)) {
-    groups <- tb_read_preview(spec$inputs$groups, n = -1)
-    id_columns <- intersect(c("Sample", "source_sample_id", "sample_id", "cell_id"), names(groups))
-    valid_id <- vapply(id_columns, function(column)
-      !anyDuplicated(groups[[column]]) && all(colnames(matrix) %in% groups[[column]]), logical(1))
-    id_column <- c(id_columns[valid_id], id_columns)[1L]
-    group_column <- intersect(c("Group", "condition", "group", "cluster", "sample"), names(groups))[1]
-    if (is.na(group_column) && identical(id_column, "cell_id")) {
+    schema <- tb_infer_group_schema(groups, colnames(matrix), spec$params$sc_deg_group_by)
+    id_column <- schema$id
+    group_column <- schema$group
+    if (is.na(group_column) && !is.na(id_column) && tb_normalize_column(id_column) == "cellid") {
       groups$Group <- "Cells"
       group_column <- "Group"
     }
     if (is.na(id_column) || is.na(group_column)) tb_fail("BW-I03", "分组表需含 Sample/Group 或 sample_id/condition。", spec$inputs$groups)
+    groups[[id_column]] <- trimws(as.character(groups[[id_column]]))
     if (anyDuplicated(groups[[id_column]]) || !all(colnames(matrix) %in% groups[[id_column]])) tb_fail("BW-I04", "分组表必须唯一覆盖全部矩阵样本。",
       c(spec$inputs$groups, spec$inputs$matrix), "核对两张表的样本名称及分组表中的重复记录。")
     metadata$condition <- groups[[group_column]][match(colnames(matrix), groups[[id_column]])]
   }
-  genes <- data.frame(gene_id = rownames(matrix), gene_name = rownames(matrix), row.names = rownames(matrix))
+  genes <- attr(matrix, "genes")
   if (selected && "deg" %in% tb_active_inputs(spec)) {
     raw <- tb_read_preview(spec$inputs$deg, n = -1)
     deg <- tb_resolve_gene_columns(raw, spec$params)
@@ -481,7 +482,7 @@ tb_network_matrices <- function(analysis, pathways, output, engine, dense_node_l
 }
 
 tb_bulk_qc_pca <- function(spec, cfg, engine, output) {
-  samples <- tb_samples(spec$inputs$groups, spec$params)
+  samples <- tb_samples(spec$inputs$groups, spec$params, spec$inputs$counts)
   imported <- engine$import_dataset(cfg, samples)
   counts <- imported$counts
   library <- colSums(counts)
@@ -505,14 +506,11 @@ tb_bulk_qc_pca <- function(spec, cfg, engine, output) {
 
 tb_sc_deg <- function(spec, root, directory, engine) {
   p <- spec$params
-  counts <- tb_read_matrix(spec$inputs$counts, list(matrix_transform = "none"), min_rows = 1L)
+  data <- tb_sc_matrix_input(spec$inputs$counts, spec$inputs$groups)
+  counts <- as.matrix(data$x)
   if (any(counts < 0 | counts != floor(counts))) stop("单细胞差异分析需要非负整数计数。")
-  meta <- tb_read_preview(spec$inputs$groups, n = -1L)
-  cell_ids <- as.character(meta$cell_id %||% meta[[1L]])
-  rows <- match(colnames(counts), cell_ids)
-  if (anyNA(rows) || anyDuplicated(cell_ids)) stop("细胞元数据须唯一覆盖计数矩阵的细胞 ID。")
-  meta <- meta[rows, , drop = FALSE]
-  groups <- tb_sc_group_values(meta, p$sc_deg_group_by)
+  meta <- data$meta
+  groups <- tb_sc_group_values(meta, p$sc_deg_group_by, colnames(counts))
   levels <- c(p$control, p$treatment)
   if (length(unique(levels)) != 2L || !all(levels %in% groups)) stop("请选择有效的单细胞对照组与实验组。")
   keep <- groups %in% levels
@@ -521,7 +519,7 @@ tb_sc_deg <- function(spec, root, directory, engine) {
   meta <- meta[keep, , drop = FALSE]
   output <- file.path(directory, "outputs")
   if (p$sc_deg_method == "pseudobulk") {
-    sample <- meta$sample %||% meta$sample_id
+    sample <- tb_sc_meta_column(meta, c("sample", "sample_id", "donor_id"), "生物样本 ID")
     if (is.null(sample) || anyNA(sample) || any(!nzchar(trimws(sample)))) stop("伪批量 DESeq2 需要每个细胞的生物样本 ID。")
     sample <- trimws(as.character(sample))
     replicate_groups <- unique(data.frame(sample = sample, condition = groups))
@@ -547,7 +545,12 @@ tb_sc_deg <- function(spec, root, directory, engine) {
     }
     spec$inputs$counts <- file.path(output, "sc_pseudobulk_counts.csv")
     spec$inputs$groups <- file.path(output, "sc_pseudobulk_samples.csv")
-    engine$write_table(data.frame(gene_id = rownames(pseudobulk), pseudobulk, check.names = FALSE), spec$inputs$counts)
+    gene_info <- if (is.null(data$genes)) data.frame(gene_id = rownames(pseudobulk)) else
+      data$genes[rownames(pseudobulk), , drop = FALSE]
+    gene_info <- gene_info[, unique(c("gene_id", names(gene_info))), drop = FALSE]
+    engine$write_table(data.frame(gene_info, pseudobulk, check.names = FALSE), spec$inputs$counts)
+    if (!p$sc_deg_group_by %in% c("auto", "condition", "sample_id", "source_sample_id"))
+      samples[[p$sc_deg_group_by]] <- samples$condition
     engine$write_table(samples, spec$inputs$groups)
     dir.create(file.path(directory, "inputs"), showWarnings = FALSE)
     cfg <- tb_config(spec, root, directory, engine)
@@ -571,14 +574,16 @@ tb_sc_deg <- function(spec, root, directory, engine) {
         pvalue = fit$p.value)
     }, numeric(2)))
     ids <- rownames(counts)[tested]
-    deg <- data.frame(gene_id = ids, gene_name = ids, baseMean = rowMeans(norm[tested, , drop = FALSE]),
+    deg <- data.frame(gene_id = ids, gene_name = if (is.null(data$genes)) ids else data$genes[ids, "gene_name"], baseMean = rowMeans(norm[tested, , drop = FALSE]),
       log2FoldChange = log2((rowMeans(norm[tested, treated, drop = FALSE]) + 1) /
         (rowMeans(norm[tested, !treated, drop = FALSE]) + 1)), tests,
       padj = stats::p.adjust(tests[, "pvalue"], "BH"))
     samples <- data.frame(sample_id = colnames(counts), source_sample_id = colnames(counts), condition = groups)
+    extra <- setdiff(names(meta), names(samples))
+    samples <- data.frame(samples, meta[extra], check.names = FALSE)
     engine$write_table(samples, file.path(output, "sample_mapping.csv"))
     cfg <- tb_config(spec, root, directory, engine, with_samples = FALSE)
-    analysis <- list(deg = deg, counts = counts, vst = expression)
+    analysis <- list(deg = deg, counts = counts, vst = expression, genes = data$genes)
   }
   engine$write_table(data.frame(method = p$sc_deg_method, group_by = p$sc_deg_group_by,
     control = p$control, treatment = p$treatment, expression_transform =
@@ -611,7 +616,21 @@ tb_run_request <- function(spec, root, directory) {
   bundle <- NULL
   cfg <- NULL
   map_failures <- 0L
-  if (spec$tool == "wgcna") {
+  if (spec$tool %in% tb_extension_tools) {
+    bundle <- switch(spec$tool,
+      sc_annotate = tb_sc_annotate(spec, output),
+      sc_lisi = tb_sc_lisi(spec, output),
+      sc_feature_corr = tb_sc_feature_corr(spec, output),
+      sc_tf_regulon =, sc_metabolism = tb_sc_activity(spec, output),
+      sc_external_val = tb_sc_external_val(spec, output),
+      survival = tb_survival(spec, output),
+      metab_annotate = tb_metab_annotate(spec, root, output),
+      metab_diff = tb_metab_diff(spec, engine, output),
+      metab_kegg = tb_metab_kegg(spec, root, output),
+      metab_pathway_map = tb_metab_pathway_map(spec, root, output))
+    tb_extension_json(bundle$metrics, output, "metrics.json")
+    bundle$type <- spec$tool
+  } else if (spec$tool == "wgcna") {
     bundle <- tb_wgcna_bundle(spec, engine, output)
   } else if (spec$tool == "sc_cellcomm") {
     bundle <- tb_cellcomm_bundle(spec, engine, output)
@@ -775,7 +794,9 @@ tb_run_request <- function(spec, root, directory) {
 }
 
 tb_sc_groups <- function(meta, fields) {
-  for (field in intersect(fields, names(meta))) {
+  columns <- unique(na.omit(vapply(fields, function(field) tb_match_column(names(meta), field), character(1))))
+  if (!length(columns) && any(fields %in% tb_group_aliases)) columns <- na.omit(tb_infer_group_schema(meta)$group)
+  for (field in columns) {
     value <- trimws(as.character(meta[[field]]))
     missing <- is.na(value) | !nzchar(value)
     if (!all(missing)) {
@@ -786,7 +807,7 @@ tb_sc_groups <- function(meta, fields) {
   list(field = "", value = rep("All", nrow(meta)))
 }
 
-tb_sc_qc_metrics <- function(x, meta, p, strata) {
+tb_sc_qc_metrics <- function(x, meta, p, strata, symbols = NULL) {
   rqc <- if (exists("tb_rust_qc_matrix_counts", mode = "function")) tb_rust_qc_matrix_counts(x) else NULL
   if (!is.null(rqc) && nrow(rqc$samples) == ncol(x) && identical(rqc$samples$sample_id, colnames(x))) {
     meta$genes <- rqc$samples$genes_detected
@@ -796,6 +817,10 @@ tb_sc_qc_metrics <- function(x, meta, p, strata) {
     meta$genes <- colSums(x > 0)
     meta$umi <- colSums(x)
     mt <- grepl("^MT-", rownames(x), ignore.case = TRUE)
+    meta$mt_pct <- 100 * colSums(x[mt, , drop = FALSE]) / pmax(meta$umi, .Machine$double.eps)
+  }
+  if (length(symbols) == nrow(x)) {
+    mt <- grepl("^MT-", rownames(x), ignore.case = TRUE) | grepl("^MT-", symbols, ignore.case = TRUE)
     meta$mt_pct <- 100 * colSums(x[mt, , drop = FALSE]) / pmax(meta$umi, .Machine$double.eps)
   }
   meta$empty_droplet_flag <- meta$umi == 0
@@ -857,14 +882,14 @@ tb_sc_pann <- function(x) {
   score
 }
 
-tb_sc_qc_bundle <- function(tool, x, meta, p, write, engine) {
+tb_sc_qc_bundle <- function(tool, x, meta, p, write, engine, symbols = NULL) {
   cohorts <- tb_sc_groups(meta, c("cohort", "sample", "batch"))
   capture <- tb_sc_groups(meta, c("sample", "batch", "cohort"))
   cohort <- if (p$sc_cohort_mode == "multi") cohorts$value else rep("All", nrow(meta))
   if (tool == "sc_qc" && p$sc_cohort_mode == "multi" && !nzchar(cohorts$field))
     stop("多队列质控需要包含 cohort、sample 或 batch 的细胞元数据表。")
   strata <- if (tool == "sc_qc") cohort else capture$value
-  qc <- tb_sc_qc_metrics(x, meta, p, strata)
+  qc <- tb_sc_qc_metrics(x, meta, p, strata, symbols)
   qc$qc_cohort <- strata
   if (tool == "sc_qc") {
     qc$retained <- TRUE
@@ -935,6 +960,7 @@ tb_sc_embedding <- function(expression, meta, p, engine, sublevel = FALSE) {
   if (length(features) < 2L) stop("降维至少需要两个有变异的基因。")
   pcs <- stats::prcomp(t(expression[features, , drop = FALSE]),
     rank. = min(p$sc_n_pcs, length(features), nrow(meta) - 1L))$x
+  initial_pcs <- pcs
   if (p$sc_batch_method == "Harmony" && length(unique(meta$batch)) > 1L) {
     engine$require_packages("harmony")
     pcs <- harmony::HarmonyMatrix(pcs, meta, "batch", do_pca = FALSE)
@@ -954,7 +980,7 @@ tb_sc_embedding <- function(expression, meta, p, engine, sublevel = FALSE) {
     if (nrow(meta) < 5L) stop("tSNE 至少需要五个细胞，请选择更大的父群或使用 UMAP。")
     Rtsne::Rtsne(pcs, perplexity = min(30, floor((nrow(pcs) - 2L) / 3L)), check_duplicates = FALSE)$Y
   })
-  list(pcs = pcs, graph = graph, cluster = as.character(igraph::membership(communities)), xy = xy, features = features)
+  list(pcs = pcs, initial_pcs = initial_pcs, graph = graph, cluster = as.character(igraph::membership(communities)), xy = xy, features = features)
 }
 
 tb_sc_level_tables <- function(level, d, x, expression, features, write) {
@@ -987,28 +1013,28 @@ tb_sc_level_tables <- function(level, d, x, expression, features, write) {
 tb_sc_bundle <- function(spec, engine, output) {
   p <- spec$params
   engine$require_packages("ggplot2")
-  raw <- tb_read_preview(spec$inputs$matrix, n = -1)
-  x <- as.matrix(raw[-1])
-  storage.mode(x) <- "double"
-  rownames(x) <- as.character(raw[[1]])
-  if (!nrow(x) || ncol(x) < 3L || any(!is.finite(x)) || any(x < 0) ||
-      anyNA(rownames(x)) || any(!nzchar(rownames(x))) || any(!nzchar(colnames(x))) ||
-      anyDuplicated(rownames(x)) || anyDuplicated(colnames(x)))
-    stop("表达矩阵须含唯一基因和细胞 ID、非负有限数值及至少三个细胞。")
-  meta <- data.frame(cell_id = colnames(x))
-  if (nzchar(spec$inputs$groups)) {
-    m <- tb_read_preview(spec$inputs$groups, n = -1)
-    idx <- match(meta$cell_id, m[[1]])
-    if (anyNA(idx) || anyNA(m[[1]]) || anyDuplicated(m[[1]]) || anyDuplicated(names(m)))
-      stop("细胞元数据首列须为唯一细胞 ID，并覆盖矩阵。")
-    meta <- cbind(meta, m[idx, -1, drop = FALSE])
-    rownames(meta) <- NULL
-  }
+  data <- tb_sc_matrix_input(spec$inputs$matrix, spec$inputs$groups, 3L)
+  x <- as.matrix(data$x)
+  if (any(x < 0)) stop("单细胞质控和降维需要非负计数。")
+  meta <- data$meta
   write <- function(data, name) engine$write_table(data, file.path(output, paste0(name, ".csv")))
-  write_counts <- function(x) write(data.frame(gene_id = rownames(x), x, check.names = FALSE), "sc_counts")
+  matrix_table <- function(x) {
+    annotations <- data$annotations
+    if (is.null(annotations) || ncol(annotations) == 1L)
+      annotations <- data.frame(gene_id = rownames(x))
+    else {
+      annotations <- annotations[rownames(x), , drop = FALSE]
+      id <- tb_match_column(names(annotations), c("gene_id", "ensembl_id"))
+      if (!is.na(id)) names(annotations)[names(annotations) == id] <- "gene_id"
+      else annotations$gene_id <- rownames(x)
+      annotations <- annotations[, unique(c("gene_id", names(annotations))), drop = FALSE]
+    }
+    data.frame(annotations, x, check.names = FALSE)
+  }
+  write_counts <- function(x) write(matrix_table(x), "sc_counts")
   set.seed(10429)
   if (spec$tool %in% c("sc_qc", "sc_filter")) {
-    bundle <- tb_sc_qc_bundle(spec$tool, x, meta, p, write, engine)
+    bundle <- tb_sc_qc_bundle(spec$tool, x, meta, p, write, engine, data$genes$gene_name)
     keep <- bundle$data$retained
     write_counts(x[, keep, drop = FALSE])
     write(meta[keep, , drop = FALSE], "sc_cells")
@@ -1023,7 +1049,7 @@ tb_sc_bundle <- function(spec, engine, output) {
       stop("批次校正需要填写完整的 batch 列。")
     if (p$sc_batch_method == "limma" && length(unique(meta$batch)) > 1L) {
       engine$require_packages("limma")
-      groups <- tb_sc_groups(meta, c("group", "condition"))
+      groups <- tb_sc_groups(meta, if (p$sc_deg_group_by %in% c("", "auto")) c("group", "condition") else p$sc_deg_group_by)
       design <- if (length(unique(groups$value)) > 1L) stats::model.matrix(~ factor(groups$value)) else NULL
       corrected <- limma::removeBatchEffect(norm, batch = factor(meta$batch), design = design)
     }
@@ -1034,15 +1060,24 @@ tb_sc_bundle <- function(spec, engine, output) {
   xy <- global$xy
   if ("cluster" %in% names(meta)) meta$parent_cluster <- meta$cluster
   if (spec$tool != "sc_trajectory" || !"cluster" %in% names(meta)) meta$cluster <- global$cluster
-  if (spec$tool == "sc_trajectory" && all(c("X", "Y") %in% names(meta))) xy <- as.matrix(meta[c("X","Y")])
+  if (spec$tool == "sc_trajectory" && all(c("X", "Y") %in% names(meta))) {
+    xy <- cbind(tb_numeric(meta$X), tb_numeric(meta$Y))
+    if (any(!is.finite(xy))) stop("细胞元数据中的 X、Y 降维坐标须为有限数值。")
+  }
   meta$X <- xy[,1]; meta$Y <- xy[,2]
   write_counts(x)
   extras <- list()
   if (spec$tool == "sc_umap") {
-    write(data.frame(gene_id = rownames(norm), norm, check.names = FALSE), "sc_expression")
+    write(data.frame(cell_id = meta$cell_id, pcs, check.names = FALSE), "sc_pca_after")
+    if (p$sc_batch_method != "none" && length(unique(meta$batch)) > 1L) {
+      before <- if (p$sc_batch_method == "Harmony") global$initial_pcs else
+        stats::prcomp(t(norm[global$features, , drop = FALSE]), rank. = ncol(pcs))$x
+      write(data.frame(cell_id = meta$cell_id, before, check.names = FALSE), "sc_pca_before")
+    }
+    write(matrix_table(norm), "sc_expression")
     if (p$sc_batch_method == "limma" && length(unique(meta$batch)) > 1L)
-      write(data.frame(gene_id = rownames(corrected), corrected, check.names = FALSE), "sc_batch_corrected_expression")
-    grouping <- tb_sc_groups(meta, c("group", "condition", "cohort"))
+      write(matrix_table(corrected), "sc_batch_corrected_expression")
+    grouping <- tb_sc_groups(meta, if (p$sc_deg_group_by %in% c("", "auto")) c("group", "condition", "cohort") else p$sc_deg_group_by)
     group_names <- unique(grouping$value)
     stems <- substr(gsub("[^\\p{L}\\p{N}_-]+", "_", group_names, perl = TRUE), 1L, 64L)
     unique_stems <- make.unique(tolower(stems), sep = "_")

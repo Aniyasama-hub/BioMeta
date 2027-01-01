@@ -581,7 +581,8 @@ html[data-tooltip='off'] .context-mark {
   border-top: 1px solid var(--ui-line);
 }
 
-.bulk-action-left {
+.bulk-action-left,
+.run-bar #save_flow_exit {
   margin-right: auto;
 }
 
@@ -1189,4 +1190,41 @@ html[data-tooltip='off'] .context-mark {
 }
 .pathway-entry .radio-inline {
   margin-bottom: 12px;
+}
+
+
+.upload-library {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 144px;
+  overflow-y: auto;
+  margin: 8px 0;
+}
+
+.upload-choice {
+  text-align: left;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.upload-choice[aria-pressed='true'] {
+  outline: 1px solid currentColor;
+  font-weight: 600;
+}
+
+.file-control > .shiny-input-container:not(.upload-path-visible) input {
+  display: none;
+}
+
+
+.upload-library-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.upload-library-row .upload-choice {
+  flex: 1;
+  min-width: 0;
 }

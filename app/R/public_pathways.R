@@ -1,11 +1,19 @@
 # Public references are downloaded without sending expression, gene IDs or sample data.
-tb_public_table <- function(source, species, root, fetch = utils::download.file) {
+tb_public_table <- function(source, species, root, fetch = NULL, force = FALSE) {
   if (!source %in% c("kegg", "reactome")) stop("未知公共注释来源。")
   organism <- if (species == "human") "hsa" else "mmu"
-  cache <- file.path(root, "results", "toolbox", "references")
+  cache <- tb_reference_dir(root)
   dir.create(cache, recursive = TRUE, showWarnings = FALSE)
   path <- file.path(cache, paste0(source, "-", organism, ".rds"))
-  if (file.exists(path)) return(readRDS(path))
+  old <- tb_reference_read(path)
+  if (!force && is.list(old) && is.data.frame(old$table) && nrow(old$table) &&
+      all(c("gene", "term", "label") %in% names(old$table))) return(old)
+  if (is.null(fetch)) {
+    client <- tb_reference_client()
+    fetch <- function(url, destfile, ...) {
+      client(url, destfile, timeout = if (source == "reactome") 90L else 15L) %||% 1L
+    }
+  }
   read_remote <- function(url, ...) {
     local <- tempfile()
     on.exit(unlink(local))
@@ -14,7 +22,8 @@ tb_public_table <- function(source, species, root, fetch = utils::download.file)
     status <- tryCatch(fetch(url, local, mode = "wb", quiet = TRUE),
       error = function(e) stop("公共注释库下载失败：", url, "。", conditionMessage(e), call. = FALSE))
     if (!identical(as.integer(status), 0L)) stop("公共注释库下载失败：", url)
-    utils::read.delim(local, header = FALSE, colClasses = "character", quote = "", ...)
+    utils::read.delim(local, header = FALSE, colClasses = "character", quote = "",
+      encoding = "UTF-8", fill = FALSE, ...)
   }
   if (source == "kegg") {
     urls <- paste0("https://rest.kegg.jp/", c("link/pathway/", "list/pathway/"), organism)
@@ -32,12 +41,34 @@ tb_public_table <- function(source, species, root, fetch = utils::download.file)
   }
   table <- unique(table[grepl("^[0-9]+$", table$gene) & nzchar(table$term) & nzchar(table$label), ])
   if (!nrow(table)) stop("公共注释未返回该物种的有效通路。")
-  result <- list(table = table, urls = urls, retrieved = format(Sys.time(), tz = "UTC", usetz = TRUE))
-  temp <- tempfile(tmpdir = cache)
-  on.exit(unlink(temp), add = TRUE)
-  saveRDS(result, temp)
-  if (!file.rename(temp, path) && !file.exists(path)) stop("无法保存公共注释缓存。")
+  result <- list(table = table, urls = urls, retrieved = tb_reference_utc())
+  tb_reference_save(result, path)
   result
+}
+
+tb_go_reference <- function(species, ids = NULL) {
+  package <- if (species == "human") "org.Hs.eg.db" else "org.Mm.eg.db"
+  db <- getExportedValue(package, package)
+  if (is.null(ids)) ids <- AnnotationDbi::keys(db, keytype = "ENTREZID")
+  rows <- suppressMessages(AnnotationDbi::select(db, unique(ids), c("GOALL", "ONTOLOGYALL"), "ENTREZID"))
+  rows <- rows[!is.na(rows$GOALL) & rows$ONTOLOGYALL %in% c("BP", "CC", "MF"), , drop = FALSE]
+  go <- getExportedValue("GO.db", "GO.db")
+  go_ids <- intersect(unique(rows$GOALL), AnnotationDbi::keys(go, keytype = "GOID"))
+  labels <- if (length(go_ids)) suppressMessages(AnnotationDbi::mapIds(go, go_ids, "TERM", "GOID"))
+    else stats::setNames(character(), character())
+  versions <- stats::setNames(lapply(c("GO.db", package, "AnnotationDbi"),
+    function(x) as.character(utils::packageVersion(x))), c("GO.db", package, "AnnotationDbi"))
+  list(table = unique(data.frame(gene = rows$ENTREZID, term = rows$GOALL,
+    label = unname(labels[rows$GOALL]), ontology = rows$ONTOLOGYALL)),
+    species = species, urls = "https://geneontology.org/", retrieved = tb_reference_utc(),
+    package_version = versions)
+}
+
+tb_valid_go_reference <- function(value, species) {
+  is.list(value) && identical(value$species, species) && is.data.frame(value$table) &&
+    nrow(value$table) > 0L && all(c("gene", "term", "label", "ontology") %in% names(value$table)) &&
+    all(grepl("^[0-9]+$", value$table$gene)) && all(grepl("^GO:[0-9]{7}$", value$table$term)) &&
+    all(value$table$ontology %in% c("BP", "CC", "MF")) && length(value$package_version) > 0L
 }
 
 tb_public_pathways <- function(cfg, spec, genes, root, directory, engine, terms = NULL) {
@@ -68,18 +99,14 @@ tb_public_pathways <- function(cfg, spec, genes, root, directory, engine, terms 
   map <- map[!is.na(map$gene), ]
   if (!nrow(map)) tb_fail("BW-M03", "没有成功映射的基因，无法分析。", hint = "请核对物种和编号类型；查看 public_gene_mapping.csv 中的未映射原因。")
   if (source == "go") {
-    engine$require_packages("GO.db")
-    table <- suppressMessages(AnnotationDbi::select(db, unique(map$gene),
-      c("GOALL", "ONTOLOGYALL"), "ENTREZID"))
+    org <- if (species == "human") "hsa" else "mmu"
+    reference <- tb_reference_read(file.path(tb_reference_dir(root), paste0("go-", org, ".rds")))
+    if (!tb_valid_go_reference(reference, species)) {
+      engine$require_packages("GO.db")
+      reference <- tb_go_reference(species, unique(map$gene))
+    }
     ontologies <- tb_go_ontologies(spec$params$go_ontology)
-    table <- table[!is.na(table$GOALL) & table$ONTOLOGYALL %in% ontologies, ]
-    if (!nrow(table)) tb_fail("BW-M03", "该物种与 GO 类别没有可匹配的注释。", hint = "请核对输入物种、编号类型和所选 GO 分类。")
-    names <- suppressMessages(AnnotationDbi::mapIds(getExportedValue("GO.db", "GO.db"),
-      unique(table$GOALL), "TERM", "GOID"))
-    table <- data.frame(gene = table$ENTREZID, term = table$GOALL,
-      label = unname(names[table$GOALL]), ontology = table$ONTOLOGYALL)
-    reference <- list(table = table, urls = "https://geneontology.org/",
-      retrieved = paste("GO.db", utils::packageVersion("GO.db")))
+    reference$table <- reference$table[reference$table$ontology %in% ontologies, , drop = FALSE]
   } else reference <- tb_public_table(source, species, root)
   table <- reference$table
   if (!is.null(terms)) table <- table[table$term %in% terms, ]
@@ -107,9 +134,9 @@ tb_public_pathways <- function(cfg, spec, genes, root, directory, engine, terms 
   cfg$pathways$database_version <- paste(reference$retrieved, package, utils::packageVersion(package))
   cfg$pathways$reference_urls <- reference$urls
   cfg$pathways$reference_sha256 <- digest::digest(file = gmt, algo = "sha256")
-  cfg$pathways$annotation_packages <- stats::setNames(
-    lapply(c(package, "AnnotationDbi", if (source == "go") "GO.db"), function(x) as.character(utils::packageVersion(x))),
-    c(package, "AnnotationDbi", if (source == "go") "GO.db"))
+  cfg$pathways$annotation_packages <- reference$package_version %||% stats::setNames(
+    lapply(c(package, "AnnotationDbi"), function(x) as.character(utils::packageVersion(x))),
+    c(package, "AnnotationDbi"))
   if (source == "go") cfg$pathways$annotation_metadata <- AnnotationDbi::metadata(db)
   cfg
 }

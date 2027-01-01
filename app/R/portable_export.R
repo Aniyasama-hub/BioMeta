@@ -3,7 +3,8 @@
 tb_portable_definitions <- function(root) {
   modules <- c("style_schema.R", "toolbox.R", "interface_languages.R", "gene_mapping.R", "pathway_options.R", "annotated_heatmap.R", "core.R", "analysis.R", "prepare.R",
     "pathways.R", "ppi_prepare.R", "toolbox_analysis.R", "toolbox_render.R", "group_comparisons.R",
-    "network_import.R", "network_analysis.R", "public_pathways.R", "immune.R", "general_plots.R", "general_plot_render.R", "figure_layout.R", "multivariate.R", "plots.R")
+    "network_import.R", "network_analysis.R", "public_pathways.R", "immune.R", "general_plots.R", "general_plot_render.R", "figure_layout.R", "multivariate.R", "plots.R", "reference_cache.R", "sc_advanced.R", "clinical_sc_ext.R",
+    "metabolomics.R")
   definitions <- list()
   for (module in modules) for (expr in parse(file.path(root, "R", module), encoding = "UTF-8", keep.source = FALSE)) {
     if (is.call(expr) && identical(expr[[1L]], as.name("<-")) && is.symbol(expr[[2L]]))
@@ -22,7 +23,8 @@ tb_portable_specialize <- function(expr, spec, name) {
   static$spec <- spec; static$type <- type; static$bundle <- list(type = type)
   static$tb_pathway_tools <- tb_pathway_tools; static$tb_general_tools <- tb_general_tools
   static$tb_sc_tools <- tb_sc_tools
-  pure <- c("spec", "type", "bundle", "tb_pathway_tools", "tb_general_tools", "tb_sc_tools",
+  static$tb_extension_tools <- tb_extension_tools
+  pure <- c("spec", "type", "bundle", "tb_pathway_tools", "tb_general_tools", "tb_sc_tools", "tb_extension_tools",
     "$", "==", "!=", "%in%", "!", "&&", "||", "c", "(", "nzchar", "isTRUE", "is.null", "identical")
   symbols <- function(x) {
     if (is.symbol(x)) return(as.character(x))
@@ -125,6 +127,15 @@ tb_portable_write <- function(spec, path, root, portable = TRUE) {
       dir.create(destination, recursive = TRUE, showWarnings = FALSE)
       if (!file.copy(source, destination, recursive = TRUE)) stop("无法导出多组差异输入。")
       spec$upstream_deg <- "data/upstream"
+      for (id in names(spec$comparison_inputs)) for (field in names(spec$comparison_inputs[[id]])) {
+        source <- spec$comparison_inputs[[id]][[field]]
+        if (!nzchar(source)) next
+        relative <- file.path("data", "overrides", id, paste0(field, ".", tb_file_extension(source)))
+        destination <- file.path(dirname(path), relative)
+        dir.create(dirname(destination), recursive = TRUE, showWarnings = FALSE)
+        if (!file.copy(source, destination, overwrite = TRUE)) stop("无法导出比较替代输入：", field)
+        spec$comparison_inputs[[id]][[field]] <- relative
+      }
     }
   }
   definitions <- tb_portable_definitions(root)
@@ -253,8 +264,9 @@ tb_portable_write <- function(spec, path, root, portable = TRUE) {
   helpers <- unlist(lapply(selected, function(x) c(deparse(x, width.cutoff = 95L), "")), use.names = FALSE)
   packages <- unique(unlist(regmatches(helpers, gregexpr("[A-Za-z][A-Za-z0-9.]*::", helpers))))
   packages <- sub("::$", "", packages)
-  optional_packages <- intersect(packages, c("Rtsne", "Seurat", "harmony", "scDblFinder",
-    "slingshot", "monocle3", "SingleCellExperiment"))
+  optional_packages <- intersect(packages, c("Rtsne", "Seurat", "SeuratObject", "harmony", "scDblFinder",
+    "slingshot", "monocle3", "SingleCellExperiment", "decoupleR", "msigdbr",
+    if (spec$tool %in% tb_sc_advanced_tools) "GSVA"))
   # The selected single-cell methods check their dependencies when they run.
   packages <- setdiff(packages, c("base", "utils", "stats", "tools",
     "grDevices", "graphics", "grid", "tximport", optional_packages))
@@ -287,6 +299,7 @@ tb_portable_write <- function(spec, path, root, portable = TRUE) {
   }
   request <- list(tool = spec$tool, inputs = quote(input_files), params = quote(parameters), style = quote(plot_settings))
   request$upstream_deg <- spec$upstream_deg
+  request$comparison_inputs <- spec$comparison_inputs
   lines <- c("#!/usr/bin/env Rscript", "# BioWorkbench 独立分析脚本", "",
     section(1, "运行环境与工作目录"), paste0("# 导出环境使用 R ", getRversion(), "。"),
     if (portable) "# 在脚本所在目录运行，并保留 data 文件夹。" else c(

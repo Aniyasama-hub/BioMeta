@@ -2,23 +2,37 @@
 import_dataset <- function(cfg, samples) {
   if (cfg$input$mode == "counts") {
     input <- read_table(cfg$input$counts)
-    id_column <- cfg$input$gene_id_col
-    if (identical(id_column, "gene_id") && !id_column %in% names(input) && "gene_symbol" %in% names(input))
-      id_column <- "gene_symbol"
+    match_column <- function(aliases) {
+      normalized <- function(x) tolower(gsub("[[:space:]_-]+", "", x))
+      for (alias in aliases) {
+        if (alias %in% names(input)) return(alias)
+        hit <- match(normalized(alias), normalized(names(input)))
+        if (!is.na(hit)) return(names(input)[hit])
+      }
+      NA_character_
+    }
+    id_column <- match_column(c(cfg$input$gene_id_col, if (identical(cfg$input$gene_id_col, "gene_id"))
+      c("ensembl_id", "gene_symbol", "symbol", "gene_name")))
     if (!all(c(id_column, samples$source_sample_id) %in% names(input))) {
       stop("Count表缺少基因ID或样本列。")
     }
     ids <- input[[id_column]]
     counts <- as.matrix(input[, samples$source_sample_id, drop = FALSE])
     colnames(counts) <- samples$sample_id
-    storage.mode(counts) <- "numeric"
+    suppressWarnings(storage.mode(counts) <- "numeric")
     if (anyNA(counts) || any(!is.finite(counts)) || any(counts < 0) ||
         any(counts != round(counts))) stop("counts模式只接受非负有限整数Count。")
     rownames(counts) <- ids
-    gene_names <- if (cfg$input$gene_name_col %in% names(input)) {
-      input[[cfg$input$gene_name_col]]
-    } else ids
-    genes <- data.frame(gene_id = ids, gene_name = gene_names)
+    name_column <- if (identical(cfg$input$gene_name_col, "__id_only__")) NA_character_ else
+      match_column(c(cfg$input$gene_name_col, if (identical(cfg$input$gene_name_col, "gene_name"))
+        c("gene_symbol", "symbol")))
+    gene_names <- if (!is.na(name_column)) input[[name_column]] else ids
+    annotations <- setdiff(names(input), c(id_column, name_column, "gene_id", "gene_name", samples$source_sample_id))
+    annotations <- annotations[vapply(input[annotations], function(x) {
+      values <- suppressWarnings(as.numeric(x))
+      any(!is.na(x) & nzchar(x) & is.na(values))
+    }, logical(1))]
+    genes <- data.frame(gene_id = ids, gene_name = gene_names, input[annotations], check.names = FALSE)
     txi <- NULL
   } else {
     require_packages("tximport")

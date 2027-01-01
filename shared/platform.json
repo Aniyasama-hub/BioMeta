@@ -1,6 +1,6 @@
 {
   "name": "biometa Research Platform",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "projects": [
     {
       "id": "workstation",
